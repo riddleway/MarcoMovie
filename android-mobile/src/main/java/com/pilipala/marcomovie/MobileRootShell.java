@@ -4007,9 +4007,12 @@ final class MobileRootShell {
             }
             return overlayPageHost != null
                     && overlayPageHost.getVisibility() == View.VISIBLE
-                    && overlayPageHost.getChildCount() > 0;
+                    && findTopVisibleChild(overlayPageHost) != null;
         }
         View active = getActivePageContainer();
+        if (active instanceof FrameLayout) {
+            return findTopVisibleChild((FrameLayout) active) != null;
+        }
         return active instanceof ViewGroup && ((ViewGroup) active).getChildCount() > 0;
     }
 
@@ -4342,14 +4345,16 @@ final class MobileRootShell {
         expandDock();
 
         // Only cancel background page network requests when actually rebuilding a page or entering
-        // Search — NEVER cancel warm Home/Library/Settings-Root requests on cached tab switches!
+        // Search — NEVER cancel warm Home/Library/Settings requests on intra-Settings push/pop!
+        boolean intraSettingsNav = !switched && index == TAB_SETTINGS && !forceRebuild;
         boolean enteringWarmSettingsRoot =
                 index == TAB_SETTINGS
                         && !forceRebuild
                         && settingsSubPage == 0
                         && (settingsHighlightKey == null || settingsHighlightKey.isEmpty())
                         && cachedSettingsRootReady;
-        if (!enteringWarmSettingsRoot
+        if (!intraSettingsNav
+                && !enteringWarmSettingsRoot
                 && (primaryIdx < 0 || forceRebuild || isPrimarySlotDirty(primaryIdx))) {
             a.cancelPageRequests();
         }
@@ -4404,28 +4409,21 @@ final class MobileRootShell {
                         : 0;
         lastRenderedSettingsSub = index == TAB_SETTINGS ? settingsSubPage : 0;
         overlayPageHost.setVisibility(View.VISIBLE);
-        clearTransientOverlayChildren();
-        a.applyMobileSystemBars(false, false);
+        if (switched || index != TAB_SETTINGS) {
+            a.applyMobileSystemBars(false, false);
+        }
 
-        View activeOverlayPage = null;
         if (index == TAB_SETTINGS) {
-            boolean isCleanRoot =
-                    settingsSubPage == 0
-                            && (settingsHighlightKey == null || settingsHighlightKey.isEmpty());
-            if (isCleanRoot) {
-                ensureWarmSettingsRootMounted(forceRebuild);
-                MobileSettingsScreen.refreshRootBadgesInPlace(this, cachedSettingsRootSlot);
-                activeOverlayPage = cachedSettingsRootSlot;
-            } else {
-                if (cachedSettingsRootSlot != null) {
-                    cachedSettingsRootSlot.setVisibility(View.GONE);
-                }
-                FrameLayout subHost = new FrameLayout(a);
-                overlayPageHost.addView(subHost, new FrameLayout.LayoutParams(-1, -1));
-                MobileSettingsScreen.render(this, subHost);
-                activeOverlayPage = subHost;
+            renderSettingsStackInHost(overlayPageHost, forceRebuild, switched, settingsSubDir);
+            if (switched) {
+                a.syncAutoPip();
             }
-        } else if (index == TAB_SEARCH) {
+            return;
+        }
+
+        clearTransientChildrenExceptWarmRoot(overlayPageHost);
+        View activeOverlayPage = null;
+        if (index == TAB_SEARCH) {
             if (cachedSettingsRootSlot != null) {
                 cachedSettingsRootSlot.setVisibility(View.GONE);
             }
@@ -4435,16 +4433,19 @@ final class MobileRootShell {
             activeOverlayPage = searchHost;
         }
         boolean animateOverlaySwap =
-                !suppressNextSearchOverlaySwapAnim
-                        && (switched || index != TAB_SETTINGS || settingsSubDir != 0);
+                !suppressNextSearchOverlaySwapAnim && (switched || index != TAB_SETTINGS);
         if (animateOverlaySwap && !MobileMotion.isReduced(a) && activeOverlayPage != null) {
-            int dir = settingsSubDir != 0 ? settingsSubDir : 1;
-            MobileMotion.animatePageSwap(activeOverlayPage, dir, settingsSubDir != 0 ? 22f : 10f);
+            MobileMotion.animatePageSwap(activeOverlayPage, 1, 10f);
         }
         a.syncAutoPip();
     }
 
     private void hideOverlayPreservingWarmSettingsRoot() {
+        if (pendingCrossSwapCancel != null) {
+            Runnable cancelPrev = pendingCrossSwapCancel;
+            pendingCrossSwapCancel = null;
+            cancelPrev.run();
+        }
         if (overlayPageHost == null || overlayPageHost.getVisibility() != View.VISIBLE) {
             return;
         }
@@ -4452,35 +4453,53 @@ final class MobileRootShell {
         if (focused != null) {
             focused.clearFocus();
         }
-        clearTransientOverlayChildren();
+        clearTransientChildrenExceptWarmRoot(overlayPageHost);
         if (cachedSettingsRootSlot != null) {
             cachedSettingsRootSlot.animate().cancel();
+            cachedSettingsRootSlot.setLayerType(View.LAYER_TYPE_NONE, null);
+            cachedSettingsRootSlot.setAlpha(1f);
+            cachedSettingsRootSlot.setTranslationX(0f);
+            cachedSettingsRootSlot.setClickable(true);
+            cachedSettingsRootSlot.setEnabled(true);
+            cachedSettingsRootSlot.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
             cachedSettingsRootSlot.setVisibility(View.GONE);
         }
         overlayPageHost.setVisibility(View.GONE);
     }
 
-    private void clearTransientOverlayChildren() {
-        if (overlayPageHost == null) return;
-        for (int i = overlayPageHost.getChildCount() - 1; i >= 0; i--) {
-            View child = overlayPageHost.getChildAt(i);
+    private void clearTransientChildrenExceptWarmRoot(FrameLayout host) {
+        if (host == null) return;
+        for (int i = host.getChildCount() - 1; i >= 0; i--) {
+            View child = host.getChildAt(i);
             if (child == cachedSettingsRootSlot) continue;
             ImageLoader.detachImageViews(child);
-            overlayPageHost.removeViewAt(i);
+            host.removeViewAt(i);
         }
     }
 
-    private void ensureWarmSettingsRootMounted(boolean forceRebuild) {
-        if (overlayPageHost == null) return;
+    private View findTopVisibleChild(FrameLayout host) {
+        if (host == null) return null;
+        for (int i = host.getChildCount() - 1; i >= 0; i--) {
+            View child = host.getChildAt(i);
+            if (child != null && child.getVisibility() == View.VISIBLE) {
+                return child;
+            }
+        }
+        return null;
+    }
+
+    private void ensureWarmSettingsRootMountedIn(
+            FrameLayout host, boolean forceRebuild, boolean makeVisible) {
+        if (host == null) return;
         if (cachedSettingsRootSlot == null) {
             cachedSettingsRootSlot = new FrameLayout(a);
             cachedSettingsRootSlot.setTag("cached-settings-root-slot");
         }
-        if (cachedSettingsRootSlot.getParent() != overlayPageHost) {
+        if (cachedSettingsRootSlot.getParent() != host) {
             if (cachedSettingsRootSlot.getParent() instanceof ViewGroup) {
                 ((ViewGroup) cachedSettingsRootSlot.getParent()).removeView(cachedSettingsRootSlot);
             }
-            overlayPageHost.addView(cachedSettingsRootSlot, new FrameLayout.LayoutParams(-1, -1));
+            host.addView(cachedSettingsRootSlot, 0, new FrameLayout.LayoutParams(-1, -1));
         }
         if (forceRebuild
                 || !cachedSettingsRootReady
@@ -4500,14 +4519,112 @@ final class MobileRootShell {
             }
         }
         cachedSettingsRootSlot.animate().cancel();
+        cachedSettingsRootSlot.setLayerType(View.LAYER_TYPE_NONE, null);
         cachedSettingsRootSlot.setAlpha(1f);
         cachedSettingsRootSlot.setTranslationX(0f);
-        cachedSettingsRootSlot.setVisibility(View.VISIBLE);
+        cachedSettingsRootSlot.setClickable(true);
+        cachedSettingsRootSlot.setEnabled(true);
+        cachedSettingsRootSlot.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+        if (makeVisible) {
+            cachedSettingsRootSlot.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void renderSettingsStackInHost(
+            final FrameLayout host,
+            boolean forceRebuild,
+            boolean tabSwitched,
+            int settingsSubDir) {
+        if (host == null) return;
+        boolean isCleanRoot =
+                settingsSubPage == 0
+                        && (settingsHighlightKey == null || settingsHighlightKey.isEmpty());
+        View outgoing = !tabSwitched && settingsSubDir != 0 ? findTopVisibleChild(host) : null;
+
+        if (isCleanRoot) {
+            boolean popFromSub = !tabSwitched && settingsSubDir < 0 && outgoing != null;
+            ensureWarmSettingsRootMountedIn(host, forceRebuild, true);
+            if (popFromSub && outgoing != cachedSettingsRootSlot) {
+                for (int i = host.getChildCount() - 1; i >= 0; i--) {
+                    View c = host.getChildAt(i);
+                    if (c != cachedSettingsRootSlot && c != outgoing) {
+                        ImageLoader.detachImageViews(c);
+                        host.removeViewAt(i);
+                    }
+                }
+                pendingCrossSwapCancel =
+                        MobileMotion.animateSettingsPushPop(
+                                host, outgoing, cachedSettingsRootSlot, false, true);
+                final FrameLayout warmRoot = cachedSettingsRootSlot;
+                warmRoot.post(
+                        () -> {
+                            if (!destroyed && UiCompat.isAttached(warmRoot)) {
+                                MobileSettingsScreen.refreshRootBadgesInPlace(
+                                        MobileRootShell.this, warmRoot);
+                            }
+                        });
+            } else {
+                clearTransientChildrenExceptWarmRoot(host);
+                MobileSettingsScreen.refreshRootBadgesInPlace(this, cachedSettingsRootSlot);
+                if (tabSwitched && !MobileMotion.isReduced(a)) {
+                    MobileMotion.animatePageSwap(cachedSettingsRootSlot, 1, 10f);
+                }
+            }
+            return;
+        }
+
+        ensureWarmSettingsRootMountedIn(host, false, false);
+        for (int i = host.getChildCount() - 1; i >= 0; i--) {
+            View c = host.getChildAt(i);
+            if (c != cachedSettingsRootSlot && c != outgoing) {
+                ImageLoader.detachImageViews(c);
+                host.removeViewAt(i);
+            }
+        }
+        FrameLayout subHost = new FrameLayout(a);
+        subHost.setBackgroundColor(MobileTheme.of(a).bgCanvas);
+        UiCompat.setElevation(subHost, a.dp(6f));
+        host.addView(subHost, new FrameLayout.LayoutParams(-1, -1));
+        MobileSettingsScreen.render(this, subHost);
+        if (!tabSwitched && settingsSubDir != 0 && outgoing != null) {
+            boolean push = settingsSubDir > 0;
+            boolean removeOut = outgoing != cachedSettingsRootSlot;
+            pendingCrossSwapCancel =
+                    MobileMotion.animateSettingsPushPop(host, outgoing, subHost, push, removeOut);
+        } else {
+            if (cachedSettingsRootSlot != null) {
+                cachedSettingsRootSlot.setVisibility(View.GONE);
+            }
+            for (int i = host.getChildCount() - 1; i >= 0; i--) {
+                View c = host.getChildAt(i);
+                if (c != cachedSettingsRootSlot && c != subHost) {
+                    ImageLoader.detachImageViews(c);
+                    host.removeViewAt(i);
+                }
+            }
+            if (tabSwitched && !MobileMotion.isReduced(a)) {
+                MobileMotion.animatePageSwap(subHost, 1, 10f);
+            }
+        }
     }
 
     private void ensureWarmSettingsRootPrebuilt() {
-        if (classicChromeStyle || overlayPageHost == null || cachedSettingsRootReady) return;
-        ensureWarmSettingsRootMounted(false);
+        if (cachedSettingsRootReady) return;
+        FrameLayout targetHost = null;
+        if (classicChromeStyle) {
+            if (contentContainer == null) return;
+            targetHost = classicTabSlots[TAB_SETTINGS];
+            if (targetHost == null) {
+                targetHost = new FrameLayout(a);
+                targetHost.setVisibility(View.GONE);
+                classicTabSlots[TAB_SETTINGS] = targetHost;
+                contentContainer.addView(targetHost, new FrameLayout.LayoutParams(-1, -1));
+            }
+        } else {
+            targetHost = overlayPageHost;
+        }
+        if (targetHost == null) return;
+        ensureWarmSettingsRootMountedIn(targetHost, false, false);
         if (activeTab != TAB_SETTINGS && cachedSettingsRootSlot != null) {
             cachedSettingsRootSlot.setVisibility(View.GONE);
         }
@@ -4527,25 +4644,20 @@ final class MobileRootShell {
         MobileShell.syncFromRootTab(index);
         expandDock();
 
-        boolean cacheableClassicSettingsRoot =
-                index == TAB_SETTINGS
-                        && settingsSubPage == 0
-                        && (settingsHighlightKey == null || settingsHighlightKey.isEmpty())
-                        && lastRenderedSettingsSub == 0;
+        boolean intraClassicSettingsNav = !switched && index == TAB_SETTINGS && !forceRebuild;
         boolean cacheablePrimary =
-                (primaryIdx >= 0
-                                && index >= 0
-                                && index < classicTabSlots.length
-                                && (index == TAB_HOME || index == TAB_LIVE || index == TAB_LIBRARY))
-                        || cacheableClassicSettingsRoot;
+                primaryIdx >= 0
+                        && index >= 0
+                        && index < classicTabSlots.length
+                        && (index == TAB_HOME || index == TAB_LIVE || index == TAB_LIBRARY);
         boolean needRebuild =
                 forceRebuild
-                        || !cacheablePrimary
+                        || (index != TAB_SETTINGS && !cacheablePrimary)
                         || classicTabSlots[index] == null
                         || classicTabSlots[index].getParent() != contentContainer
-                        || classicTabSlots[index].getChildCount() == 0
+                        || (index != TAB_SETTINGS && classicTabSlots[index].getChildCount() == 0)
                         || (primaryIdx >= 0 && isPrimarySlotDirty(primaryIdx));
-        if (needRebuild) {
+        if (needRebuild && !intraClassicSettingsNav) {
             a.cancelPageRequests();
         }
 
@@ -4628,12 +4740,17 @@ final class MobileRootShell {
         for (int i = 0; i < classicTabSlots.length; i++) {
             FrameLayout other = classicTabSlots[i];
             if (other == null || i == index) continue;
-            if (i == TAB_SEARCH || (i == TAB_SETTINGS && lastRenderedSettingsSub != 0)) {
+            if (i == TAB_SEARCH) {
                 ImageLoader.detachImageViews(other);
                 other.removeAllViews();
             } else if (i == TAB_SETTINGS) {
                 View focused = other.findFocus();
                 if (focused != null) focused.clearFocus();
+                clearTransientChildrenExceptWarmRoot(other);
+                if (cachedSettingsRootSlot != null) {
+                    cachedSettingsRootSlot.setVisibility(View.VISIBLE);
+                }
+                lastRenderedSettingsSub = 0;
             }
             other.animate().cancel();
             other.setVisibility(View.GONE);
@@ -4652,6 +4769,18 @@ final class MobileRootShell {
         targetSlot.setAlpha(1f);
         targetSlot.setTranslationX(0f);
         targetSlot.setVisibility(View.VISIBLE);
+
+        if (index == TAB_SETTINGS) {
+            if (switched) {
+                setStatusBarVeilAlpha(1f);
+                a.applyMobileSystemBars(false, false);
+            }
+            renderSettingsStackInHost(targetSlot, forceRebuild, switched, settingsSubDir);
+            if (switched) {
+                a.syncAutoPip();
+            }
+            return;
+        }
 
         if (cacheablePrimary && !needRebuild) {
             // Instant 0ms cached tab switch; refresh only history strip/list or Settings badges.

@@ -545,9 +545,21 @@ final class NetdiskStore {
 
         String prevCred = getCredential(store, key);
         String prevAccountId = getAccountId(store, key);
+        String prevCookieAccountId = deriveCookieAccountId(key, prevCred);
         String prevOwnerId = store.getString(KEY_OWNER_ID_PREFIX + key, "");
+        String prevQuarkTicket =
+                DRIVE_QUARK.equals(key)
+                        ? boundQuarkServiceTicket(
+                                decryptBestEffort(store.getString(KEY_QUARK_TICKET, "")),
+                                prevCred,
+                                prevCred)
+                        : "";
         String cookieAccountId = deriveCookieAccountId(key, normalized);
         String cleanOwner = explicitOwnerId == null ? "" : explicitOwnerId.trim();
+        boolean sameCookieIdentity =
+                !cookieAccountId.isEmpty()
+                        && (cookieAccountId.equals(prevCookieAccountId)
+                                || cookieAccountId.equals(prevAccountId));
 
         String enc = encryptBestEffort(normalized);
         if (!enc.isEmpty()) {
@@ -558,9 +570,9 @@ final class NetdiskStore {
             store.remove(KEY_CRED_ENC_PREFIX + key);
         }
 
-        // Preserve verified owner ID only when the new credential matches the same owner or has
-        // an explicit matching owner; clear stale owner ID when switching to a different credential
-        // without confirmed ownership so Account A's ID is never mistakenly inherited by Account B!
+        // Preserve verified owner ID only when the new credential matches the same cookie/owner
+        // identity or carries an explicit matching owner; clear stale owner ID when switching to a
+        // different credential so Account A's ID is never mistakenly inherited by Account B!
         String effectiveAccountId;
         if (!cleanOwner.isEmpty()) {
             effectiveAccountId = cleanOwner;
@@ -569,8 +581,11 @@ final class NetdiskStore {
                 store.remove(KEY_VERIFIED_COOKIES_PREFIX + key);
             }
             addVerifiedCookieAccountId(store, key, cookieAccountId);
-        } else if (cookieAccountId.equals(prevAccountId) || normalized.equals(prevCred)) {
-            effectiveAccountId = !prevOwnerId.isEmpty() ? prevOwnerId : cookieAccountId;
+        } else if (sameCookieIdentity || normalized.equals(prevCred)) {
+            effectiveAccountId =
+                    (prevOwnerId != null && !prevOwnerId.trim().isEmpty())
+                            ? prevOwnerId.trim()
+                            : cookieAccountId;
         } else {
             // Different cookie and no explicit owner ID yet -> bind to new cookieAccountId
             // and drop old owner ID until server API verifies ownership.
@@ -582,20 +597,82 @@ final class NetdiskStore {
         store.putString(KEY_VERIFIED_AT_PREFIX + key, String.valueOf(System.currentTimeMillis()));
         clearExplicitlyLoggedOutLocked(store, key);
         if (DRIVE_QUARK.equals(key)) {
-            if (validQuarkServiceTicket(quarkTicket)) {
+            boolean ownerCompatible =
+                    cleanOwner.isEmpty()
+                            || prevOwnerId == null
+                            || prevOwnerId.trim().isEmpty()
+                            || cleanOwner.equals(prevOwnerId.trim());
+            boolean sameQuarkAccount = sameCookieIdentity && ownerCompatible;
+            String effectiveTicket =
+                    validQuarkServiceTicket(quarkTicket)
+                            ? quarkTicket
+                            : (sameQuarkAccount && validQuarkServiceTicket(prevQuarkTicket)
+                                    ? prevQuarkTicket
+                                    : "");
+            if (!effectiveTicket.isEmpty()) {
                 String protectedTicket =
-                        encryptBestEffort(sha256Hex(normalized) + "\n" + quarkTicket);
+                        encryptBestEffort(sha256Hex(normalized) + "\n" + effectiveTicket);
                 if (protectedTicket.isEmpty()) store.remove(KEY_QUARK_TICKET);
                 else store.putString(KEY_QUARK_TICKET, protectedTicket);
             } else if (!normalized.equals(prevCred)) {
                 store.remove(KEY_QUARK_TICKET);
             }
-            if (!normalized.equals(prevCred) || validQuarkServiceTicket(quarkTicket)) {
+            if ((!sameQuarkAccount && !normalized.equals(prevCred))
+                    || validQuarkServiceTicket(quarkTicket)) {
                 FtyQuarkSession.clearRestoredAccounts();
             }
         }
         notifyChanged();
         return true;
+    }
+
+    /**
+     * Safely persists a server-rotated Quark {@code __puus} session cookie from an HTTP {@code
+     * Set-Cookie} response ONLY when the stored Quark credential still matches {@code
+     * expectedBaselineCred}. Preserves {@code expectedBaselineCred}'s long-lived {@code __pus}
+     * token if the server only emitted {@code __puus}, without ever grafting {@code __pus} across
+     * unrelated manual user account replacements.
+     */
+    static synchronized boolean rotateQuarkCookieIfCurrent(
+            KeyValueStore store, String expectedBaselineCred, String rotatedCookie) {
+        if (store == null
+                || expectedBaselineCred == null
+                || expectedBaselineCred.trim().isEmpty()
+                || rotatedCookie == null
+                || rotatedCookie.trim().isEmpty()) {
+            return false;
+        }
+        String liveCred = getCredential(store, DRIVE_QUARK);
+        String expectedNorm = normalizeCredential(DRIVE_QUARK, expectedBaselineCred);
+        if (liveCred.isEmpty() || expectedNorm.isEmpty() || !liveCred.equals(expectedNorm)) {
+            return false;
+        }
+        Map<String, String> baseMap = parseCookieMap(extractQuarkCookie(liveCred));
+        Map<String, String> nextMap = parseCookieMap(extractQuarkCookie(rotatedCookie));
+        String basePus = cookieValueIgnoreCase(baseMap, "__pus");
+        String nextPus = cookieValueIgnoreCase(nextMap, "__pus");
+        if (!basePus.isEmpty() && !nextPus.isEmpty() && !basePus.equals(nextPus)) {
+            return false;
+        }
+        Map<String, String> merged = new LinkedHashMap<>(baseMap);
+        for (Map.Entry<String, String> e : nextMap.entrySet()) {
+            if (e.getKey() == null || e.getValue() == null || e.getValue().isEmpty()) continue;
+            merged.put(e.getKey(), e.getValue());
+        }
+        if (!basePus.isEmpty() && cookieValueIgnoreCase(merged, "__pus").isEmpty()) {
+            merged.put("__pus", basePus);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, String> e : merged.entrySet()) {
+            if (e.getKey() == null || e.getValue() == null || e.getValue().isEmpty()) continue;
+            if (sb.length() > 0) sb.append("; ");
+            sb.append(e.getKey()).append('=').append(e.getValue());
+        }
+        String candidate = sb.toString();
+        if (!isCredentialUsable(DRIVE_QUARK, candidate)) return false;
+        String candidateNorm = normalizeCredential(DRIVE_QUARK, candidate);
+        if (candidateNorm.isEmpty() || candidateNorm.equals(liveCred)) return false;
+        return setCredential(store, DRIVE_QUARK, candidateNorm, "");
     }
 
     static boolean validQuarkServiceTicket(String ticket) {

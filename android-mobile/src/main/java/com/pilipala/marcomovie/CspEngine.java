@@ -3587,20 +3587,66 @@ public final class CspEngine implements SourceEngine {
         }
     }
 
+    private static boolean isProbeableLocalBaiduProxyUrl(String url) {
+        if (url == null || url.isEmpty()) return false;
+        try {
+            URI u = new URI(ProxyAddress.normalizeMediaHttpUrl(url));
+            if (!ProxyAddress.isLoopbackHost(u.getHost())) return false;
+            String full = url.toLowerCase(Locale.ROOT);
+            return full.contains("/proxy")
+                    || full.contains("baidu")
+                    || full.contains("bdpan")
+                    || url.contains("嘟嘟")
+                    || url.contains("百度");
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     private String checkBaiduLoginFailure(String id, String raw) {
         MainActivity activity = MainActivity.activeActivity;
         if (activity == null || activity.privateMode || accountScope.isEmpty()) return raw;
         try {
-            JSONObject result = new JSONObject(raw);
-            if (!PlaybackController.netdiskLoginRequired(result)
-                    || !MediaOptions.extractPlayUrl(result.opt("url"), new JSONArray()).isEmpty()
-                    || !Cms.optSafeString(result, "playUrl", "").isEmpty()) return raw;
+            JSONObject result =
+                    raw != null && raw.trim().startsWith("{")
+                            ? new JSONObject(raw.trim())
+                            : new JSONObject();
+            String selectedRaw = MediaOptions.extractPlayUrl(result.opt("url"), new JSONArray());
+            Map<String, String> probeHeaders = extractResultHeaders(result);
+            String selected = MediaOptions.stripInlineHeaders(selectedRaw, probeHeaders);
+            String normalizedSelected =
+                    selected == null || selected.isEmpty()
+                            ? ""
+                            : ProxyAddress.normalizeMediaHttpUrl(selected);
+            boolean[] isoSuspected = new boolean[2];
+            boolean deadLocalBaiduProxy =
+                    !normalizedSelected.isEmpty()
+                            && isProbeableLocalBaiduProxyUrl(normalizedSelected)
+                            && !deliversLocalProxyBytes(
+                                    normalizedSelected, probeHeaders, isoSuspected);
+            boolean emptyOrLoginErr =
+                    PlaybackController.netdiskLoginRequired(result)
+                            || (selected.isEmpty()
+                                    && Cms.optSafeString(result, "playUrl", "").isEmpty());
+            if (!deadLocalBaiduProxy && !emptyOrLoginErr) {
+                if (!selected.isEmpty()
+                        && !result.optBoolean("_isoHint", false)
+                        && (isoSuspected[0]
+                                || (isoSuspected[1]
+                                        && BlurayIsoProxy.probeIsIsoStream(
+                                                ProxyAddress.normalizeMediaHttpUrl(
+                                                        LocalProxy.rewrite(selected)),
+                                                probeHeaders)))) {
+                    result.put("_isoHint", true);
+                    return result.toString();
+                }
+                return raw;
+            }
             Application context = unwrapApplication(app);
             String grant =
                     NetdiskCookieSync.authorizedSiteAccounts(context, accountScope).get("baidu");
-            if (grant == null) return raw;
-            JSONObject info =
-                    id != null && id.startsWith("{") ? new JSONObject(id) : new JSONObject();
+            if (grant == null || grant.isEmpty()) return raw;
+            JSONObject info = PersonalNetdiskLibrary.parseBaiduShareSelection(id);
             PersonalNetdiskLibrary library = new PersonalNetdiskLibrary(context);
             if (library.verifyBaiduGrant(grant)) {
                 CloudMediaProxy.AccessGuard access =
@@ -3619,10 +3665,12 @@ public final class CspEngine implements SourceEngine {
                 if (lease != null) {
                     CloudMediaProxy proxy = CloudMediaProxy.shared();
                     retainShareLease(proxy, baiduShareLeases, lease);
-                    return new JSONObject()
-                            .put("url", proxy.leaseUrl(lease))
-                            .put("parse", 0)
-                            .toString();
+                    JSONObject ok =
+                            new JSONObject().put("url", proxy.leaseUrl(lease)).put("parse", 0);
+                    if (lease.discImageHint) {
+                        ok.put("_isoHint", true);
+                    }
+                    return ok.toString();
                 }
                 JSONObject file = library.selectedBaiduFile(info, grant, current);
                 if (file != null) {
@@ -3634,10 +3682,16 @@ public final class CspEngine implements SourceEngine {
                                 .put("msg", "百度已登录，暂时无法播放或转存此分享")
                                 .toString();
                     }
+                    result.put("url", "");
+                    result.remove("playUrl");
                     result.put("baiduFileName", file.optString("server_filename"));
                     result.put("baiduFileSize", file.optLong("size"));
+                    result.put("nativeTransferSelection", info.toString());
+                } else if (deadLocalBaiduProxy) {
+                    result.put("url", "");
+                    result.remove("playUrl");
                 }
-                result.put("msg", file == null ? "百度已登录，未能核对本集分享文件，请刷新剧集" : "百度已登录，分享暂未提供可播放的原文件");
+                result.put("msg", file == null ? "百度已登录，未能核对本集分享文件，请刷新剧集" : "百度已登录，正在通过云盘原画通道加载");
                 AppLog.i("CloudPlayback", "Baidu web account verified, adapter login failed");
                 return result.toString();
             }
@@ -3809,8 +3863,18 @@ public final class CspEngine implements SourceEngine {
                             && !isBaiduLine) {
                         prepareSharedPanDrive(lineDrive);
                     }
+                    boolean suppressRedundantSpiderQr =
+                            !lineDrive.isEmpty()
+                                    && NetdiskCookieSync.authorizedSiteAccounts(
+                                                    unwrapApplication(app), accountScope)
+                                            .containsKey(lineDrive);
+                    if (suppressRedundantSpiderQr) {
+                        PluginDialogStyler.beginRapidBackgroundPopupSuppression(
+                                MainActivity.activeActivity);
+                    }
                     Throwable lastError = null;
                     String raw = null;
+                    try {
                     for (int attempt = 0; attempt < 2; attempt++) {
                         try {
                             raw = spider.playerContent(flag, id, mutableFlags(vipFlags));
@@ -3887,7 +3951,9 @@ public final class CspEngine implements SourceEngine {
                                                 MediaOptions.stripInlineHeaders(
                                                         primaryRaw, pHeaders);
                                         if (quals.length() > 1
-                                                && isProbeableLocalQuarkProxyUrl(primaryClean)
+                                                && (isProbeableLocalQuarkProxyUrl(primaryClean)
+                                                        || isProbeableLocalBaiduProxyUrl(
+                                                                primaryClean))
                                                 && !deliversLocalProxyBytes(
                                                         ProxyAddress.normalizeMediaHttpUrl(
                                                                 primaryClean),
@@ -3903,8 +3969,11 @@ public final class CspEngine implements SourceEngine {
                                     } catch (Throwable ignored) {
                                     }
                                 }
-                                if (isBaiduLine) trimmed = checkBaiduLoginFailure(id, trimmed);
-                                return FtyBaiduStream.route(this, flag, trimmed);
+                                if (isBaiduLine) {
+                                    trimmed = FtyBaiduStream.route(this, flag, trimmed);
+                                    trimmed = checkBaiduLoginFailure(id, trimmed);
+                                }
+                                return trimmed;
                             }
                             if (Cms.isHttp(trimmed)
                                     || Cms.isMedia(trimmed)
@@ -3914,6 +3983,11 @@ public final class CspEngine implements SourceEngine {
                                         .put("parse", 0)
                                         .toString();
                             }
+                        }
+                    }
+                    } finally {
+                        if (suppressRedundantSpiderQr) {
+                            PluginDialogStyler.endRapidBackgroundPopupSuppression();
                         }
                     }
                     String fallbackId = id == null ? "" : id.trim();

@@ -678,7 +678,7 @@ final class MobileInlinePlayer {
                             }
                             player.setSurface(value);
                             applyInlineAspect();
-                            updateInlineHdr(player, player.isHdrVideo());
+                            updateInlineHdr(player, player.isHdrVideo(), true);
                         } else if (!closed
                                 && !playbackErrored
                                 && !completed
@@ -1812,6 +1812,9 @@ final class MobileInlinePlayer {
             inlineGesture.cancel(PlayerGestureStateMachine.InterruptReason.BACKGROUND);
         }
         flushHistoryProgress();
+        if (player != null) {
+            player.onHostStopped();
+        }
         if (!keepBgPlay) {
             pausedForBackground = true;
             userPaused = true;
@@ -1836,11 +1839,21 @@ final class MobileInlinePlayer {
         pausedForBackground = false;
         if (!closed && player != null) {
             player.onSurfaceVisibilityChanged(true);
+            player.onHostResumedAfterStop();
+            if (prepared) {
+                updateInlineHdr(player, player.isHdrVideo(), true);
+            }
         }
         if (!closed && player != null && prepared && player.isPlaying()) {
             syncPlayPauseVisual(true);
             a.ui.removeCallbacks(ticker);
             a.ui.post(ticker);
+        }
+    }
+
+    void refreshColorModeOnWindowFocus() {
+        if (!closed && player != null && prepared) {
+            updateInlineHdr(player, player.isHdrVideo(), true);
         }
     }
 
@@ -2801,9 +2814,17 @@ final class MobileInlinePlayer {
                                     boolean isoStream =
                                             BlurayIsoProxy.isIsoTarget(ep.url, ep)
                                                     || effective.contains("/bluray/");
+                                    boolean losslessRemux =
+                                            isoStream
+                                                    || PlaybackController
+                                                            .isLikelyLosslessBlurayRemuxOrDisc(
+                                                                    ep.name);
                                     long prepareTimeoutMs =
                                             PlaybackController.resolveVodPrepareTimeoutMs(
-                                                    streamDrive(), baiduReader, isoStream);
+                                                    streamDrive(),
+                                                    baiduReader,
+                                                    isoStream,
+                                                    losslessRemux);
                                     if (prepareTimeoutMs > 0L) {
                                         a.ui.postDelayed(
                                                 () -> {
@@ -2838,10 +2859,18 @@ final class MobileInlinePlayer {
     }
 
     private void updateInlineHdr(MoviePlayer source, boolean hdr) {
+        updateInlineHdr(source, hdr, false);
+    }
+
+    private void updateInlineHdr(MoviePlayer source, boolean hdr, boolean forceRefresh) {
         if (closed || player != source || surfaceView == null || a.inlinePlayer != this) return;
         surfaceView.setHdrContent(hdr);
-        VideoOutput.setWindowHdrMode(
-                a, hdr && surfaceView.usesSurfaceView() && source.outputsHdrSurface());
+        boolean hdrSurface = hdr && surfaceView.usesSurfaceView() && source.outputsHdrSurface();
+        if (forceRefresh) {
+            VideoOutput.forceRefreshWindowColorMode(a, hdrSurface, false);
+        } else {
+            VideoOutput.setWindowHdrMode(a, hdrSurface);
+        }
     }
 
     private boolean inlineSubtitlePrefApplied;

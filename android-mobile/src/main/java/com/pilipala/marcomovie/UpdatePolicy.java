@@ -12,6 +12,7 @@ final class UpdatePolicy {
     static final String FEED =
             "https://raw.githubusercontent.com/Pilipala9919/mtv/main/movie/updates/";
     static final String MIRROR = "https://marcotv.wlj9919.top/movie/";
+    static final String SPONSOR_OTA_API = "https://marcotv.wlj9919.top/movie/api/ota-download";
 
     static String[] feeds(String channel) {
         if (!"stable".equals(channel) && !"preview".equals(channel))
@@ -179,6 +180,64 @@ final class UpdatePolicy {
                             || "github.com".equals(h)
                             || "release-assets.githubusercontent.com".equals(h)
                             || "objects.githubusercontent.com".equals(h));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    static String defaultSponsorUrl(String version, boolean mobile) {
+        String plat = platform(mobile);
+        String file = "MarcoMovie-" + version + "-" + plat + ".apk";
+        return SPONSOR_OTA_API + "?platform=" + plat + "&version=" + version + "&file=" + file;
+    }
+
+    static boolean sponsorUrl(String value, String version, boolean mobile) {
+        if (value == null || value.isEmpty() || version == null) return false;
+        try {
+            URI u = new URI(value);
+            if (!"https".equals(u.getScheme())
+                    || u.getUserInfo() != null
+                    || u.getPort() != -1
+                    || u.getFragment() != null
+                    || !"marcotv.wlj9919.top".equals(u.getHost())
+                    || !"/movie/api/ota-download".equals(u.getPath())
+                    || u.getQuery() == null
+                    || u.getQuery().contains("..")) return false;
+            String expectedPlat = platform(mobile);
+            String gotPlat = null;
+            String gotVer = null;
+            for (String kv : u.getQuery().split("&")) {
+                int eq = kv.indexOf('=');
+                if (eq <= 0) continue;
+                String k = kv.substring(0, eq);
+                String v = kv.substring(eq + 1);
+                if ("platform".equals(k)) gotPlat = v;
+                else if ("version".equals(k)) gotVer = v;
+            }
+            return expectedPlat.equals(gotPlat) && version.equals(gotVer);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    static boolean panShareUrl(String provider, String shareUrl) {
+        if (provider == null || shareUrl == null) return false;
+        try {
+            URI u = new URI(shareUrl.trim());
+            if (!"https".equals(u.getScheme())
+                    || u.getUserInfo() != null
+                    || u.getPort() != -1
+                    || u.getPath() == null
+                    || u.getPath().contains("..")) return false;
+            if ("quark".equals(provider)) {
+                return "pan.quark.cn".equals(u.getHost())
+                        && u.getPath().matches("/s/[A-Za-z0-9_-]{4,64}/?");
+            }
+            if ("baidu".equals(provider)) {
+                return "pan.baidu.com".equals(u.getHost())
+                        && u.getPath().matches("/s/[A-Za-z0-9_-]{4,80}/?");
+            }
+            return false;
         } catch (Exception e) {
             return false;
         }

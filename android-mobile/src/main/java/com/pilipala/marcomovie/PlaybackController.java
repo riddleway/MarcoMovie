@@ -712,7 +712,9 @@ final class PlaybackController {
         int ticket = a.generation;
         final int initialSerial = a.playbackResolveSerial;
         String selection =
-                nativeHub ? result.optString("nativeTransferSelection", episode.url) : episode.url;
+                (nativeHub || baidu)
+                        ? result.optString("nativeTransferSelection", episode.url)
+                        : episode.url;
         Cms.Episode active = a.activeEpisode;
         String aliOwner = ali ? NetdiskStore.getAccountId(NetdiskStore.storeFor(a), drive) : "";
         CloudMediaProxy.AccessGuard authorized =
@@ -745,7 +747,13 @@ final class PlaybackController {
         final boolean saved;
         try {
             PersonalNetdiskLibrary library = new PersonalNetdiskLibrary(a);
-            JSONObject file = quark ? null : new JSONObject(selection);
+            JSONObject file =
+                    quark
+                            ? null
+                            : (baidu
+                                    ? PersonalNetdiskLibrary.parseBaiduShareSelection(selection)
+                                    : new JSONObject(selection));
+            if (baidu && (file == null || file.length() == 0)) return false;
             if ((extended || ali)
                     && (!episode.url.startsWith(MobileShareReader.PREFIX)
                             || !selection.equals(MobileShareReader.decode(episode.url).toString())
@@ -826,7 +834,13 @@ final class PlaybackController {
                                             PersonalNetdiskLibrary library =
                                                     new PersonalNetdiskLibrary(a);
                                             JSONObject file =
-                                                    quark ? null : new JSONObject(selection);
+                                                    quark
+                                                            ? null
+                                                            : (baidu
+                                                                    ? PersonalNetdiskLibrary
+                                                                            .parseBaiduShareSelection(
+                                                                                    selection)
+                                                                    : new JSONObject(selection));
                                             PersonalNetdiskLibrary.ResolvedMedia media =
                                                     extended
                                                             ? library.openMobileDestination(
@@ -879,14 +893,16 @@ final class PlaybackController {
                                                 if (media.proxyLease != null)
                                                     ready.media.put(
                                                             "_cloudLeaseId", media.proxyLease.id);
-                                                if (quark) {
-                                                    if (media.proxyLease != null
-                                                            && media.proxyLease.discImageHint)
-                                                        ready.media.put("_isoHint", true);
-                                                    if (media.proxyLease == null)
-                                                        ready.media.put(
-                                                                "mimeType",
-                                                                "application/x-mpegURL");
+                                                if ((media.proxyLease != null
+                                                                && media.proxyLease.discImageHint)
+                                                        || (name != null
+                                                                && name.toLowerCase(Locale.ROOT)
+                                                                        .endsWith(".iso"))) {
+                                                    ready.media.put("_isoHint", true);
+                                                }
+                                                if (quark && media.proxyLease == null) {
+                                                    ready.media.put(
+                                                            "mimeType", "application/x-mpegURL");
                                                 }
                                                 if (removeAfterPlayback
                                                         && media.newTransfer != null)
@@ -1221,7 +1237,13 @@ final class PlaybackController {
             cancelInFlightPlaybackResolve(a);
         }
         showPlaybackLoading(a);
-        if (SourceController.isConfigOrNetdiskSite(s)) {
+        String preLineDrive =
+                detectNetdiskDriveFromLine(s, line, ep != null && ep.url != null ? ep.url : "");
+        boolean allowExtendedDriveSpiderQr =
+                !preLineDrive.isEmpty()
+                        && !NetdiskStore.DEFAULT_ORDER.contains(preLineDrive)
+                        && !AccountPanel.isDriveLoggedIn(a, preLineDrive);
+        if (SourceController.isConfigOrNetdiskSite(s) || allowExtendedDriveSpiderQr) {
             PluginDialogStyler.allowInteractivePluginUi();
             PluginDialogStyler.watch(a);
         }
@@ -2028,7 +2050,14 @@ final class PlaybackController {
             cancelInFlightPlaybackResolve(a);
         }
         showPlaybackLoading(a);
-        if (SourceController.isConfigOrNetdiskSite(s)) {
+        String preLineDrive =
+                detectNetdiskDriveFromLine(
+                        s, a.activeLine, ep != null && ep.url != null ? ep.url : "");
+        boolean allowExtendedDriveSpiderQr =
+                !preLineDrive.isEmpty()
+                        && !NetdiskStore.DEFAULT_ORDER.contains(preLineDrive)
+                        && !AccountPanel.isDriveLoggedIn(a, preLineDrive);
+        if (SourceController.isConfigOrNetdiskSite(s) || allowExtendedDriveSpiderQr) {
             PluginDialogStyler.allowInteractivePluginUi();
             PluginDialogStyler.watch(a);
         }
@@ -2920,9 +2949,16 @@ final class PlaybackController {
                                     boolean fsIso =
                                             BlurayIsoProxy.isIsoTarget(ep.url, ep)
                                                     || playUrl.contains("/bluray/");
+                                    boolean fsLosslessRemux =
+                                            fsIso
+                                                    || isLikelyLosslessBlurayRemuxOrDisc(
+                                                            ep != null ? ep.name : "");
                                     long prepareTimeoutMs =
                                             resolveVodPrepareTimeoutMs(
-                                                    fsDrive, "baidu".equals(fsDrive), fsIso);
+                                                    fsDrive,
+                                                    "baidu".equals(fsDrive),
+                                                    fsIso,
+                                                    fsLosslessRemux);
                                     if (prepareTimeoutMs > 0L) {
                                         a.ui.postDelayed(
                                                 () -> {
@@ -4899,11 +4935,18 @@ final class PlaybackController {
                                                     boolean fsIso =
                                                             BlurayIsoProxy.isIsoTarget(ep.url, ep)
                                                                     || playUrl.contains("/bluray/");
+                                                    boolean fsLosslessRemux =
+                                                            fsIso
+                                                                    || isLikelyLosslessBlurayRemuxOrDisc(
+                                                                            ep != null
+                                                                                    ? ep.name
+                                                                                    : "");
                                                     long prepareTimeoutMs =
                                                             resolveVodPrepareTimeoutMs(
                                                                     fsDrive,
                                                                     "baidu".equals(fsDrive),
-                                                                    fsIso);
+                                                                    fsIso,
+                                                                    fsLosslessRemux);
                                                     if (prepareTimeoutMs > 0L) {
                                                         a.ui.postDelayed(
                                                                 () -> {
@@ -4980,6 +5023,9 @@ final class PlaybackController {
                             VideoOutput vo = currentSurface[0];
                             if (vo != null && vo.getWidth() > 0 && vo.getHeight() > 0) {
                                 a.player.setSurfaceSize(vo.getWidth(), vo.getHeight());
+                            }
+                            if (a.prepared) {
+                                refreshActiveFullscreenColorMode(a, vo, a.player);
                             }
                             return;
                         }
@@ -5667,6 +5713,37 @@ final class PlaybackController {
                     continueErrorHandling.run();
                     return true;
                 });
+    }
+
+    private static void refreshActiveFullscreenColorMode(
+            MainActivity a, VideoOutput vo, MoviePlayer mp) {
+        if (a == null || a.isFinishing() || mp == null) return;
+        boolean hdr = mp.isHdrVideo();
+        boolean hdrSurface = hdr && vo != null && vo.usesSurfaceView() && mp.outputsHdrSurface();
+        if (vo != null) {
+            vo.setHdrContent(hdr);
+        }
+        boolean sdrToHdr =
+                !hdrSurface
+                        && !hdr
+                        && !a.isTvDevice()
+                        && a.mobilePrefs().getBoolean(Prefs.SDR_TO_HDR_ENABLED, false);
+        VideoOutput.forceRefreshWindowColorMode(a, hdrSurface, sdrToHdr);
+        if (!hdrSurface && !a.isTvDevice() && !(mp instanceof MpvPlayer) && vo != null && vo.supportsPicture()) {
+            PlaybackEffects.picture(vo, a.prefs.getInt(Prefs.PICTURE_EFFECT, 0), sdrToHdr);
+        }
+        if (a.playerChrome != null) {
+            a.playerChrome.setHdrSurfaceActive(hdrSurface);
+        }
+    }
+
+    static void refreshActivePlayerColorModeOnResume(MainActivity a) {
+        if (a == null || a.isFinishing() || a.player == null) return;
+        a.player.onHostResumedAfterStop();
+        if (a.current != null && a.current.player && a.prepared) {
+            VideoOutput vo = a.playbackControls != null ? a.playbackControls.surface : null;
+            refreshActiveFullscreenColorMode(a, vo, a.player);
+        }
     }
 
     static boolean isPlayerLocked(MainActivity a) {
@@ -6463,7 +6540,24 @@ final class PlaybackController {
                     || lowerNoQuery.endsWith(".mpg")
                     || lowerNoQuery.endsWith(".mpeg");
         }
-        return ep != null && ep.media != null && ep.media.optBoolean("_isoHint", false);
+        if (ep != null && ep.media != null && ep.media.optBoolean("_isoHint", false)) {
+            return true;
+        }
+        return ep != null && isLikelyLosslessBlurayRemuxOrDisc(ep.name);
+    }
+
+    static boolean isLikelyLosslessBlurayRemuxOrDisc(String episodeOrFileName) {
+        if (episodeOrFileName == null || episodeOrFileName.trim().isEmpty()) return false;
+        String low = episodeOrFileName.toLowerCase(Locale.ROOT);
+        return low.contains("remux")
+                || low.contains("dts-hd")
+                || low.contains("dtshd")
+                || low.contains("dts:x")
+                || low.contains("truehd")
+                || low.contains("bdmv")
+                || low.contains("blu-ray.iso")
+                || low.contains("bluray.iso")
+                || low.contains("原盘");
     }
 
     static boolean annotateBlurayIsoPreflight(String rawUrl, String preparedUrl, Cms.Episode ep) {
@@ -7611,6 +7705,14 @@ final class PlaybackController {
         if (isIso) return 25_000L;
         if (streamDrive != null && !streamDrive.trim().isEmpty()) return 25_000L;
         return 0L;
+    }
+
+    static long resolveVodPrepareTimeoutMs(
+            String streamDrive, boolean baiduDrive, boolean isIso, boolean losslessRemuxOrDisc) {
+        if (losslessRemuxOrDisc || (baiduDrive && isIso)) {
+            return baiduDrive ? 60_000L : 45_000L;
+        }
+        return resolveVodPrepareTimeoutMs(streamDrive, baiduDrive, isIso);
     }
 
     static String preparePlayUrl(

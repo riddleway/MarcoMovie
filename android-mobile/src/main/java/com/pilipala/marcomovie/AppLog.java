@@ -38,6 +38,8 @@ final class AppLog {
             Pattern.compile("\\bAIza[A-Za-z0-9_-]{12,}\\b");
     private static final Pattern PASSCODE_TOKEN_RE =
             Pattern.compile("MMAILAB1\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+");
+    private static final Pattern SPONSOR_TOKEN_RE =
+            Pattern.compile("MMSPON1\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+");
 
     static {
         Method info = null, warn = null;
@@ -102,6 +104,7 @@ final class AppLog {
         s = BARE_SK_KEY_RE.matcher(s).replaceAll("[REDACTED_KEY]");
         s = BARE_GEMINI_KEY_RE.matcher(s).replaceAll("[REDACTED_KEY]");
         s = PASSCODE_TOKEN_RE.matcher(s).replaceAll("MMAILAB1.[REDACTED]");
+        s = SPONSOR_TOKEN_RE.matcher(s).replaceAll("MMSPON1.[REDACTED]");
         List<String> secretsSnap;
         synchronized (REGISTERED_SECRETS) {
             secretsSnap = REGISTERED_SECRETS.isEmpty() ? null : new ArrayList<>(REGISTERED_SECRETS);

@@ -2056,7 +2056,8 @@ public final class MobileAdversarialRedTeamChecks {
         check(
                 rootShellSrc.contains("cachedSettingsRootSlot")
                         && rootShellSrc.contains("hideOverlayPreservingWarmSettingsRoot()")
-                        && rootShellSrc.contains("ensureWarmSettingsRootMounted(")
+                        && (rootShellSrc.contains("ensureWarmSettingsRootMounted(")
+                                || rootShellSrc.contains("ensureWarmSettingsRootMountedIn("))
                         && settingsSrc.contains("refreshRootBadgesInPlace(")
                         && accountSrc.contains("loggedDriveCountFast(")
                         && secGroupSrc.contains("FOCUS_BEFORE_DESCENDANTS")
@@ -2102,7 +2103,7 @@ public final class MobileAdversarialRedTeamChecks {
                         && Prefs.sanitizeMobileSetting(Prefs.MOTION_INTERPOLATION_MODE, 5) == null
                         && "".equals(MpvPlayer.resolveInterpolationTscale(0))
                         && "linear".equals(MpvPlayer.resolveInterpolationTscale(1))
-                        && "catmull_rom".equals(MpvPlayer.resolveInterpolationTscale(2))
+                        && "mitchell".equals(MpvPlayer.resolveInterpolationTscale(2))
                         && !MpvPlayer.shouldActivateTemporalInterpolation(0, 1.0f, 25.0)
                         && MpvPlayer.shouldActivateTemporalInterpolation(1, 1.0f, 25.0)
                         && MpvPlayer.shouldActivateTemporalInterpolation(2, 1.25f, 23.976)

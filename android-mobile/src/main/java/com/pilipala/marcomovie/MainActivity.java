@@ -4869,6 +4869,7 @@ public final class MainActivity extends Activity {
     }
 
     private FrameLayout fullscreenHudRestorePending;
+    private boolean pendingColorRefreshOnWindowFocus;
 
     private boolean shouldRestoreFullscreenHud(FrameLayout candidate, PlayerChrome chrome) {
         return candidate != null
@@ -4908,7 +4909,18 @@ public final class MainActivity extends Activity {
     @Override
     public void onWindowFocusChanged(boolean focus) {
         super.onWindowFocusChanged(focus);
-        if (focus) restoreFullscreenHudOnWindowReturn();
+        if (focus) {
+            restoreFullscreenHudOnWindowReturn();
+            if (pendingColorRefreshOnWindowFocus) {
+                pendingColorRefreshOnWindowFocus = false;
+                if (player != null) {
+                    PlaybackController.refreshActivePlayerColorModeOnResume(this);
+                }
+                if (inlinePlayer != null) {
+                    inlinePlayer.refreshColorModeOnWindowFocus();
+                }
+            }
+        }
         if (focus
                 || appDialog != null
                 || (playbackControls != null && playbackControls.dialogOpen)) {
@@ -5013,8 +5025,12 @@ public final class MainActivity extends Activity {
         restoreFullscreenHudOnWindowReturn();
         if (player != null) {
             player.onSurfaceVisibilityChanged(true);
+            PlaybackController.refreshActivePlayerColorModeOnResume(this);
         }
         if (inlinePlayer != null) inlinePlayer.onActivityStart();
+        if (!hasWindowFocus() && (player != null || inlinePlayer != null)) {
+            pendingColorRefreshOnWindowFocus = true;
+        }
         MobileFloatingMiniPlayer.onActivityStart(this);
         if (pendingExpandFloatingOnPipResume) {
             boolean keepFloating =
@@ -5429,6 +5445,7 @@ public final class MainActivity extends Activity {
         }
         MobileFloatingMiniPlayer.onActivityStop(this, keepBgPlay);
         if (player != null) {
+            player.onHostStopped();
             player.onSurfaceVisibilityChanged(false);
         }
         if (player != null && !keepBgPlay)

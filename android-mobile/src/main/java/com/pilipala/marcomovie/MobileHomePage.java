@@ -2278,6 +2278,11 @@ final class MobileHomePage {
                     recoverSwitchBtn.setVisibility(View.VISIBLE);
                 };
 
+        final LinearLayout categoryStudioHost = a.vertical();
+        categoryStudioHost.setTag("home-category-studio-brands-host");
+        categoryStudioHost.setVisibility(View.GONE);
+        body.addView(categoryStudioHost, new LinearLayout.LayoutParams(-1, -2));
+
         final LinearLayout gridWrap = a.vertical();
         gridWrap.setPadding(initHomeHorizPadPx, a.dp(2), initHomeHorizPadPx, 0);
         body.addView(gridWrap, new LinearLayout.LayoutParams(-1, -2));
@@ -2722,6 +2727,27 @@ final class MobileHomePage {
                     int livePad = resolveHomeHorizontalPadPx(a, shell);
                     sourceCatalogHeader.setPadding(livePad, a.dp(14), livePad, a.dp(6));
                     categoryBarWrap.setPadding(livePad, a.dp(2), livePad, a.dp(8));
+                    if (categoryStudioHost.getVisibility() == View.VISIBLE) {
+                        categoryStudioHost.setTag(null);
+                        String activeCatName = "";
+                        if (!MobileRootShell.isMediaLibrarySite(siteRef[0])) {
+                            for (Cms.Category c : categories) {
+                                if (c != null && c.id != null && c.id.equals(selectedCategoryId)) {
+                                    activeCatName = c.name == null ? "" : c.name;
+                                    break;
+                                }
+                            }
+                        }
+                        MobileStudioBrands.renderCategoryBoardStrip(
+                                a,
+                                categoryStudioHost,
+                                activeCatName,
+                                a.config != null
+                                        && a.config.sites != null
+                                        && !a.config.sites.isEmpty(),
+                                livePad,
+                                shell.getContentStageWidthPx());
+                    }
                     panSearchHost.setPadding(livePad, a.dp(10), livePad, a.dp(16));
                     gridWrap.setPadding(livePad, a.dp(2), livePad, 0);
                     if (historyWrap.getVisibility() == View.VISIBLE) {
@@ -2810,6 +2836,24 @@ final class MobileHomePage {
                     sourceCatalogHeader.setVisibility(showSourceCatalog ? View.VISIBLE : View.GONE);
                     categoryBarWrap.setVisibility(showSourceCatalog ? View.VISIBLE : View.GONE);
                     gridWrap.setVisibility(showSourceCatalog ? View.VISIBLE : View.GONE);
+                    String activeCatLabel = "";
+                    if (!isConfigSiteFinal
+                            && !catId.isEmpty()
+                            && !MobileRootShell.isMediaLibrarySite(site)) {
+                        for (Cms.Category c : categories) {
+                            if (c != null && catId.equals(c.id)) {
+                                activeCatLabel = c.name == null ? "" : c.name;
+                                break;
+                            }
+                        }
+                    }
+                    MobileStudioBrands.renderCategoryBoardStrip(
+                            a,
+                            categoryStudioHost,
+                            activeCatLabel,
+                            a.config != null && a.config.sites != null && !a.config.sites.isEmpty(),
+                            livePadH,
+                            shell.getContentStageWidthPx());
                     boolean allOff =
                             !isConfigSiteFinal
                                     && catId.isEmpty()

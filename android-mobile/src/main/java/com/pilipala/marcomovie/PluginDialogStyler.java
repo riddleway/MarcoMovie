@@ -117,6 +117,49 @@ final class PluginDialogStyler {
     private static volatile boolean continuousMonitorScheduled;
     private static volatile long interactivePluginUiAllowedUntilUptimeMs;
     private static volatile long lastSuppressedDialogLogAtUptimeMs;
+    private static final java.util.concurrent.atomic.AtomicInteger rapidSuppressionDepth =
+            new java.util.concurrent.atomic.AtomicInteger(0);
+    private static volatile long rapidSuppressionDeadlineUptimeMs;
+    private static volatile boolean rapidSuppressionLoopRunning;
+
+    static void beginRapidBackgroundPopupSuppression(final MainActivity a) {
+        if (a == null || a.isTerminating()) return;
+        rapidSuppressionDepth.incrementAndGet();
+        rapidSuppressionDeadlineUptimeMs = SystemClock.uptimeMillis() + 18000L;
+        mainHandler()
+                .post(
+                        new Runnable() {
+                            @Override
+                            public void run() {
+                                if (rapidSuppressionLoopRunning) return;
+                                rapidSuppressionLoopRunning = true;
+                                final Runnable frameLoop =
+                                        new Runnable() {
+                                            @Override
+                                            public void run() {
+                                                if (a.isTerminating()
+                                                        || rapidSuppressionDepth.get() <= 0
+                                                        || SystemClock.uptimeMillis()
+                                                                > rapidSuppressionDeadlineUptimeMs) {
+                                                    rapidSuppressionLoopRunning = false;
+                                                    return;
+                                                }
+                                                if (!isInteractivePluginUiAllowed(a)) {
+                                                    scanAndStyleWindows(a);
+                                                }
+                                                mainHandler().postDelayed(this, 16L);
+                                            }
+                                        };
+                                frameLoop.run();
+                            }
+                        });
+    }
+
+    static void endRapidBackgroundPopupSuppression() {
+        if (rapidSuppressionDepth.decrementAndGet() < 0) {
+            rapidSuppressionDepth.set(0);
+        }
+    }
 
     private static volatile String pendingForwardDriveKey;
     private static volatile boolean pendingForwardToggleEnable;

@@ -3330,10 +3330,87 @@ final class PersonalNetdiskLibrary {
     }
 
     private static boolean validBaiduSelection(JSONObject item) {
-        return baiduFid(item).matches("[0-9]{1,20}")
+        return item != null
+                && baiduFid(item).matches("[0-9]{1,20}")
                 && baiduShareId(item).matches("[0-9]{1,20}")
                 && item.optString("uk").matches("[0-9]{1,20}")
                 && item.optInt("isdir") == 0;
+    }
+
+    static JSONObject parseBaiduShareSelection(String rawId) {
+        if (rawId == null) return new JSONObject();
+        String trimmed = rawId.trim();
+        if (trimmed.isEmpty()) return new JSONObject();
+        if (trimmed.startsWith("{")) {
+            try {
+                return new JSONObject(trimmed);
+            } catch (Exception ignored) {
+                return new JSONObject();
+            }
+        }
+        if (!trimmed.contains("://") && trimmed.matches("[A-Za-z0-9+/=_-]{16,}")) {
+            try {
+                byte[] dec =
+                        android.util.Base64.decode(
+                                trimmed,
+                                trimmed.contains("-") || trimmed.contains("_")
+                                        ? android.util.Base64.URL_SAFE
+                                        : android.util.Base64.DEFAULT);
+                String asStr = new String(dec, StandardCharsets.UTF_8).trim();
+                if (asStr.startsWith("{")) {
+                    JSONObject obj = new JSONObject(asStr);
+                    if (validBaiduSelection(obj)) return obj;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        String delim =
+                trimmed.contains("++")
+                        ? "\\+\\+"
+                        : (trimmed.contains("*")
+                                ? "\\*"
+                                : (!trimmed.contains("://") && trimmed.contains("|")
+                                        ? "\\|"
+                                        : (!trimmed.contains("://") && trimmed.contains("$")
+                                                ? "\\$"
+                                                : null)));
+        if (delim != null) {
+            String[] parts = trimmed.split(delim, -1);
+            List<String> nums = new ArrayList<>();
+            String path = "";
+            String surl = "";
+            String pwd = "";
+            for (String rawPart : parts) {
+                String p = rawPart == null ? "" : rawPart.trim();
+                if (p.isEmpty()) continue;
+                if (p.matches("[0-9]{5,20}")) {
+                    nums.add(p);
+                } else if (p.startsWith("/") || p.toLowerCase(Locale.ROOT).startsWith("%2f")) {
+                    if (path.isEmpty()) path = p;
+                } else if (p.contains("pan.baidu.com/s/") || p.matches("1[A-Za-z0-9_-]{7,40}")) {
+                    if (surl.isEmpty()) surl = p;
+                } else if (p.matches("[A-Za-z0-9]{4}") && pwd.isEmpty()) {
+                    pwd = p;
+                }
+            }
+            if (nums.size() >= 3) {
+                try {
+                    // Standard Pan/Wex Baidu tuple order: path * uk * shareid * fsid (or uk, shareid, fsid)
+                    JSONObject out =
+                            new JSONObject()
+                                    .put("uk", nums.get(0))
+                                    .put("shareid", nums.get(1))
+                                    .put("fs_id", nums.get(2))
+                                    .put("isdir", 0);
+                    if (!path.isEmpty()) out.put("path", path);
+                    if (!surl.isEmpty()) out.put("surl", surl);
+                    if (!pwd.isEmpty()) out.put("pwd", pwd);
+                    return out;
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        return new JSONObject();
     }
 
     JSONObject selectedBaiduFile(JSONObject item, String grant, CloudMediaProxy.AccessGuard guard)
@@ -4840,6 +4917,12 @@ final class PersonalNetdiskLibrary {
                         }
                     };
             lease = proxy.createLease(primary.url, primary.headers, guard);
+            if (lease != null
+                    && item != null
+                    && item.name != null
+                    && item.name.toLowerCase(Locale.ROOT).endsWith(".iso")) {
+                lease.discImageHint = true;
+            }
             effectiveUrl = proxy.leaseUrl(lease);
             effectiveHeaders = Collections.emptyMap();
         }

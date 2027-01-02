@@ -64,6 +64,11 @@ final class UpdateManager {
 
     interface Connector {
         HttpURLConnection open(String address, long offset) throws Exception;
+
+        default HttpURLConnection open(
+                String address, long offset, Map<String, String> extraHeaders) throws Exception {
+            return open(address, offset);
+        }
     }
 
     interface SpaceProvider {
@@ -122,16 +127,35 @@ final class UpdateManager {
     final SpaceProvider spaceProvider;
     final ApkVerifier apkVerifier;
     final PackageEnv packageEnv;
+    final SponsorOtaGate.Store sponsorStore;
+    final byte[] sponsorPubKey;
+    final PanOtaDownloader panDownloader;
+    File overrideUpdateFolder;
 
     private UpdateManager(Context c) {
         this(
                 c,
                 c.getSharedPreferences("updates", 0),
-                UpdateManager::open,
+                DEFAULT_CONNECTOR,
                 File::getUsableSpace,
                 UpdateManager::verifyApk,
                 SYSTEM_ENV);
     }
+
+    private static final Connector DEFAULT_CONNECTOR =
+            new Connector() {
+                @Override
+                public HttpURLConnection open(String address, long offset) throws Exception {
+                    return UpdateManager.open(address, offset, null);
+                }
+
+                @Override
+                public HttpURLConnection open(
+                        String address, long offset, Map<String, String> extraHeaders)
+                        throws Exception {
+                    return UpdateManager.open(address, offset, extraHeaders);
+                }
+            };
 
     UpdateManager(Context c, SharedPreferences preferences, Connector connection) {
         this(
@@ -159,12 +183,46 @@ final class UpdateManager {
             SpaceProvider space,
             ApkVerifier verifier,
             PackageEnv env) {
+        this(
+                c,
+                preferences,
+                connection,
+                space,
+                verifier,
+                env,
+                c != null
+                        ? new SponsorOtaGate.SharedPrefsStore(c)
+                        : new SponsorOtaGate.MemoryStore(),
+                AiBetaGate.hexToBytes(AiBetaGate.DEFAULT_PUBLIC_KEY_HEX),
+                new PanOtaDownloader(NetdiskStore.storeFor(c)));
+    }
+
+    UpdateManager(
+            Context c,
+            SharedPreferences preferences,
+            Connector connection,
+            SpaceProvider space,
+            ApkVerifier verifier,
+            PackageEnv env,
+            SponsorOtaGate.Store sponsorStore,
+            byte[] sponsorPubKey,
+            PanOtaDownloader panDownloader) {
         context = c;
         prefs = preferences;
         connector = connection;
         spaceProvider = space != null ? space : File::getUsableSpace;
         apkVerifier = verifier != null ? verifier : UpdateManager::verifyApk;
         packageEnv = env != null ? env : SYSTEM_ENV;
+        this.sponsorStore =
+                sponsorStore != null ? sponsorStore : new SponsorOtaGate.MemoryStore();
+        this.sponsorPubKey =
+                sponsorPubKey != null
+                        ? sponsorPubKey
+                        : AiBetaGate.hexToBytes(AiBetaGate.DEFAULT_PUBLIC_KEY_HEX);
+        this.panDownloader =
+                panDownloader != null
+                        ? panDownloader
+                        : new PanOtaDownloader(NetdiskStore.storeFor(c));
         int code = packageEnv.installedCode(c), old = prefs.getInt("installed_code", code);
         if (code > old) {
             prefs.edit()
@@ -243,6 +301,23 @@ final class UpdateManager {
         return prefs.getBoolean(Prefs.UPDATE_PREFER_GITHUB, false);
     }
 
+    SponsorOtaGate.VerifyResult sponsorStatus() {
+        return SponsorOtaGate.currentStatus(
+                sponsorStore, System.currentTimeMillis(), sponsorPubKey);
+    }
+
+    boolean hasSponsorKeyActive() {
+        return sponsorStatus().ok;
+    }
+
+    boolean hasLoggedPanForRelease(Release r) {
+        if (r == null || r.panShares.isEmpty()) return false;
+        for (UpdateRelease.PanShare share : r.panShares) {
+            if (panDownloader.hasUsableCredential(share.provider)) return true;
+        }
+        return false;
+    }
+
     synchronized void setPreferGithub(boolean prefer) {
         if (prefer == preferGithub()) return;
         prefs.edit().putBoolean(Prefs.UPDATE_PREFER_GITHUB, prefer).apply();
@@ -303,7 +378,14 @@ final class UpdateManager {
     }
 
     File folder() {
-        File f = new File(context.getCacheDir(), "updates");
+        File f =
+                overrideUpdateFolder != null
+                        ? overrideUpdateFolder
+                        : (context != null
+                                ? new File(context.getCacheDir(), "updates")
+                                : new File(
+                                        System.getProperty("java.io.tmpdir"),
+                                        "marco-test-updates"));
         f.mkdirs();
         return f;
     }
@@ -567,13 +649,139 @@ final class UpdateManager {
 
             if (!valid) {
                 ensureSpaceForResume(dir, r.size, part.isFile() ? part.length() : 0L);
+                String sponsorFallbackHint = "";
+
+                // Lane 1: Sponsor Direct-Mirror OTA (`MMSPON1` token + Cloudflare Worker/D1/R2)
+                SponsorOtaGate.VerifyResult sponsor = sponsorStatus();
+                if (!preferGithub() && sponsor.ok && !r.sponsorUrl.isEmpty()) {
+                    Map<String, String> authHeaders = new LinkedHashMap<>();
+                    authHeaders.put("Authorization", "Bearer " + sponsor.canonicalToken);
+                    authHeaders.put("X-Device-Hash", SponsorOtaGate.deviceHash(sponsorStore));
+                    for (int attempt = 0; attempt < 2 && part.length() < r.size; attempt++) {
+                        if (cancel) throw new InterruptedIOException();
+                        ensureSpaceForResume(dir, r.size, part.isFile() ? part.length() : 0L);
+                        message = "正在通过赞助者专属镜像直连下载 " + r.version;
+                        changed();
+                        try {
+                            transfer(r, part, r.sponsorUrl, authHeaders);
+                            failure = null;
+                        } catch (InsufficientSpaceException ise) {
+                            spaceFailed = true;
+                            throw ise;
+                        } catch (IOException e) {
+                            failure = e;
+                            if (cancel) throw new InterruptedIOException();
+                            String msg = e.getMessage();
+                            if (msg != null && msg.contains("http 416")) {
+                                if (part.exists() && !part.delete()) {
+                                    throw new IOException("reset 416 partial APK", e);
+                                }
+                                percent = 0;
+                                continue;
+                            }
+                            if (msg != null
+                                    && (msg.contains("401")
+                                            || msg.contains("403")
+                                            || msg.contains("404")
+                                            || msg.contains("429"))) {
+                                sponsorFallbackHint = extractSponsorRejectionHint(msg);
+                                break;
+                            }
+                        }
+                    }
+                    if (part.isFile() && part.length() == r.size) {
+                        try {
+                            apkVerifier.verify(context, part, r);
+                            valid = true;
+                        } catch (Exception e) {
+                            failure = e;
+                            if (!part.delete()) throw new IOException("discard invalid APK", e);
+                            percent = 0;
+                        }
+                    }
+                }
+
+                // Lane 2: Local-Cookie Netdisk Transfer OTA (Quark / Baidu CPS/CPA fast lane)
+                if (!valid && !preferGithub() && !r.panShares.isEmpty()) {
+                    for (UpdateRelease.PanShare share : r.panShares) {
+                        if (valid) break;
+                        if (cancel) throw new InterruptedIOException();
+                        if (!panDownloader.hasUsableCredential(share.provider)) continue;
+                        long panNeeded =
+                                "zip".equalsIgnoreCase(share.archive) ? (r.size * 2L) : r.size;
+                        ensureSpaceForResume(dir, panNeeded, 0L);
+                        if (part.exists() && !part.delete()) {
+                            throw new IOException("reset partial before pan unpack");
+                        }
+                        percent = 0;
+                        String driveLabel = NetdiskStore.displayName(share.provider);
+                        message =
+                                (sponsorFallbackHint.isEmpty()
+                                                ? ""
+                                                : (sponsorFallbackHint + "；"))
+                                        + "正在通过"
+                                        + driveLabel
+                                        + "转存极速下载 "
+                                        + r.version;
+                        changed();
+                        try {
+                            panDownloader.downloadAndUnpack(
+                                    share,
+                                    r.size,
+                                    dir,
+                                    part,
+                                    new PanOtaDownloader.ProgressSink() {
+                                        @Override
+                                        public boolean isCancelled() {
+                                            return cancel;
+                                        }
+
+                                        @Override
+                                        public void onConnection(HttpURLConnection active) {
+                                            activeConnection = active;
+                                        }
+
+                                        @Override
+                                        public void onProgress(int pct) {
+                                            if (pct != percent) {
+                                                percent = pct;
+                                                changed();
+                                            }
+                                        }
+                                    });
+                            if (part.isFile() && part.length() == r.size) {
+                                apkVerifier.verify(context, part, r);
+                                valid = true;
+                                failure = null;
+                            }
+                        } catch (InsufficientSpaceException ise) {
+                            spaceFailed = true;
+                            throw ise;
+                        } catch (InterruptedIOException cancelled) {
+                            throw cancelled;
+                        } catch (Exception e) {
+                            failure = e;
+                            if (part.exists()) part.delete();
+                            percent = 0;
+                            AppLog.w(
+                                    "UpdateManager",
+                                    "Pan OTA failed via " + share.provider + ", trying next source",
+                                    e);
+                        }
+                    }
+                }
+
+                // Lane 3: Standard HTTP / Official GitHub Release Fallback
                 String[] sources = UpdatePolicy.reorderDownloads(r.downloads, preferGithub());
                 for (int source = 0; source < sources.length && !valid; source++) {
                     for (int attempt = 0; attempt < 2 && part.length() < r.size; attempt++) {
                         if (cancel) throw new InterruptedIOException();
                         ensureSpaceForResume(dir, r.size, part.isFile() ? part.length() : 0L);
                         message =
-                                (sources[source].startsWith(UpdatePolicy.MIRROR)
+                                (sponsorFallbackHint.isEmpty()
+                                                ? ""
+                                                : (sponsorFallbackHint + "；"))
+                                        + (sources[source].startsWith(UpdatePolicy.MIRROR)
                                                 ? "正在从镜像站下载 "
                                                 : "正在从 GitHub 下载 ")
                                         + r.version;
@@ -643,9 +851,38 @@ final class UpdateManager {
         }
     }
 
+    private static String extractSponsorRejectionHint(String rawMsg) {
+        if (rawMsg == null) return "";
+        if (rawMsg.contains("device_limit_reached") || rawMsg.contains("上限")) {
+            return "赞助密钥绑定设备已满";
+        }
+        if (rawMsg.contains("card_frozen") || rawMsg.contains("冻结")) {
+            return "赞助密钥异常共享已冻结";
+        }
+        if (rawMsg.contains("token_expired") || rawMsg.contains("到期")) {
+            return "赞助密钥已到期";
+        }
+        if (rawMsg.contains("429") || rawMsg.contains("version_quota_exceeded")) {
+            return "赞助直连本版次数已满";
+        }
+        if (rawMsg.contains("401") || rawMsg.contains("403")) {
+            return "赞助直连鉴权未通过";
+        }
+        return "";
+    }
+
     private void transfer(Release r, File part, String address) throws Exception {
+        transfer(r, part, address, null);
+    }
+
+    private void transfer(
+            Release r, File part, String address, Map<String, String> extraHeaders)
+            throws Exception {
         long offset = part.isFile() ? part.length() : 0L;
-        HttpURLConnection conn = connector.open(address, offset);
+        HttpURLConnection conn =
+                extraHeaders == null || extraHeaders.isEmpty()
+                        ? connector.open(address, offset)
+                        : connector.open(address, offset, extraHeaders);
         activeConnection = conn;
         try {
             long start =
@@ -769,12 +1006,19 @@ final class UpdateManager {
     }
 
     static HttpURLConnection open(String address) throws Exception {
-        return open(address, 0);
+        return open(address, 0, null);
     }
 
     private static HttpURLConnection open(String address, long offset) throws Exception {
+        return open(address, offset, null);
+    }
+
+    private static HttpURLConnection open(
+            String address, long offset, Map<String, String> extraHeaders) throws Exception {
+        String initialHost = new URI(address).getHost();
         for (int hops = 0; hops < 6; hops++) {
             if (!UpdatePolicy.transferUrl(address)) throw new IOException("untrusted host");
+            URI curUri = new URI(address);
             HttpURLConnection c = (HttpURLConnection) new URL(address).openConnection();
             c.setInstanceFollowRedirects(false);
             c.setConnectTimeout(12000);
@@ -785,6 +1029,11 @@ final class UpdateManager {
             }
             c.setRequestProperty("User-Agent", "MarcoMovie-Updater");
             c.setRequestProperty("Accept-Encoding", "identity");
+            if (extraHeaders != null && initialHost != null && initialHost.equals(curUri.getHost())) {
+                for (Map.Entry<String, String> h : extraHeaders.entrySet()) {
+                    c.setRequestProperty(h.getKey(), h.getValue());
+                }
+            }
             c.setUseCaches(false);
             int status;
             try {
@@ -800,8 +1049,19 @@ final class UpdateManager {
                 if (next == null) throw new IOException("redirect");
                 address = new URI(address).resolve(next).toString();
             } else {
+                String errDetail = "";
+                if (extraHeaders != null && (status == 401 || status == 403 || status == 429)) {
+                    try (InputStream es = c.getErrorStream()) {
+                        if (es != null) {
+                            byte[] eb = new byte[1024];
+                            int en = es.read(eb);
+                            if (en > 0) errDetail = " " + new String(eb, 0, en, "UTF-8");
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
                 c.disconnect();
-                throw new IOException("HTTP " + status);
+                throw new IOException("HTTP " + status + errDetail);
             }
         }
         throw new IOException("redirect limit");

@@ -51,6 +51,9 @@ final class UpdateScreen {
     private TextView mirrorBadgeView;
     private TextView progTitleView;
     private TextView sourceValueView;
+    private TextView sponsorValueView;
+    private TextView netdiskTitleView;
+    private TextView netdiskValueView;
     private TextView footerView;
     private TextView modeValueView;
     private View pageRootView;
@@ -279,7 +282,7 @@ final class UpdateScreen {
                             } else if (updates.ready()) {
                                 install();
                             } else if (updates.available != null) {
-                                updates.download();
+                                triggerDownloadWithChannelGuide();
                             } else {
                                 updates.check(true);
                             }
@@ -532,6 +535,66 @@ final class UpdateScreen {
         sourceRow.setOnClickListener(v -> pickDownloadSourcePriority());
         groupCard.addView(sourceRow, new LinearLayout.LayoutParams(-1, -2));
 
+        if (!tv) {
+            View rowDiv3 = new View(a);
+            rowDiv3.setBackgroundColor(p.hairline);
+            LinearLayout.LayoutParams divLp3 =
+                    new LinearLayout.LayoutParams(-1, Math.max(1, a.dp(0.6f)));
+            divLp3.leftMargin = a.dp(16);
+            divLp3.rightMargin = a.dp(16);
+            groupCard.addView(rowDiv3, divLp3);
+
+            // Row 4: Sponsor Direct-Mirror Acceleration Key (MMSPON1)
+            LinearLayout sponsorRow = a.row();
+            sponsorRow.setTag("update-sponsor-key");
+            sponsorRow.setGravity(Gravity.CENTER_VERTICAL);
+            sponsorRow.setPadding(a.dp(16), a.dp(15), a.dp(16), a.dp(15));
+            sponsorRow.setClickable(true);
+            MobileSectionGroup.bindPressHighlight(sponsorRow, p.bgPressed);
+            TextView sponsorTitle = a.text("赞助者免转存加速密钥", 15f, p.textPrimary);
+            sponsorRow.addView(sponsorTitle, new LinearLayout.LayoutParams(0, -2, 1f));
+            TextView sponsorVal = a.text("未配置", 13f, p.textSecondary);
+            sponsorValueView = sponsorVal;
+            sponsorRow.addView(sponsorVal, new LinearLayout.LayoutParams(-2, -2));
+            MobileIcons.IconView chevSp =
+                    MobileIcons.create(a, MobileIcons.IC_CHEVRON_RIGHT, 14f, p.textTertiary);
+            LinearLayout.LayoutParams clpSp = new LinearLayout.LayoutParams(a.dp(14), a.dp(14));
+            clpSp.leftMargin = a.dp(6);
+            sponsorRow.addView(chevSp, clpSp);
+            sponsorRow.setOnClickListener(
+                    v -> SponsorOtaGate.showConfigSheet(a, this::refresh));
+            groupCard.addView(sponsorRow, new LinearLayout.LayoutParams(-1, -2));
+
+            View rowDiv4 = new View(a);
+            rowDiv4.setBackgroundColor(p.hairline);
+            LinearLayout.LayoutParams divLp4 =
+                    new LinearLayout.LayoutParams(-1, Math.max(1, a.dp(0.6f)));
+            divLp4.leftMargin = a.dp(16);
+            divLp4.rightMargin = a.dp(16);
+            groupCard.addView(rowDiv4, divLp4);
+
+            // Row 5: Netdisk Fast OTA Account (Quark-only by default; dynamically shows Baidu only if feed offers it)
+            LinearLayout netdiskRow = a.row();
+            netdiskRow.setTag("update-netdisk-account");
+            netdiskRow.setGravity(Gravity.CENTER_VERTICAL);
+            netdiskRow.setPadding(a.dp(16), a.dp(15), a.dp(16), a.dp(15));
+            netdiskRow.setClickable(true);
+            MobileSectionGroup.bindPressHighlight(netdiskRow, p.bgPressed);
+            TextView netdiskTitle = a.text("夸克网盘极速更新", 15f, p.textPrimary);
+            netdiskTitleView = netdiskTitle;
+            netdiskRow.addView(netdiskTitle, new LinearLayout.LayoutParams(0, -2, 1f));
+            TextView netdiskVal = a.text("去扫码登录", 13f, p.textSecondary);
+            netdiskValueView = netdiskVal;
+            netdiskRow.addView(netdiskVal, new LinearLayout.LayoutParams(-2, -2));
+            MobileIcons.IconView chevNd =
+                    MobileIcons.create(a, MobileIcons.IC_CHEVRON_RIGHT, 14f, p.textTertiary);
+            LinearLayout.LayoutParams clpNd = new LinearLayout.LayoutParams(a.dp(14), a.dp(14));
+            clpNd.leftMargin = a.dp(6);
+            netdiskRow.addView(chevNd, clpNd);
+            netdiskRow.setOnClickListener(v -> AccountPanel.show(a));
+            groupCard.addView(netdiskRow, new LinearLayout.LayoutParams(-1, -2));
+        }
+
         a.body.addView(groupCard, new LinearLayout.LayoutParams(-1, -2));
 
         a.gap(a.body, 14);
@@ -557,6 +620,48 @@ final class UpdateScreen {
             updates.checkOnScreenOpen();
         }
         refresh();
+    }
+
+    private void triggerDownloadWithChannelGuide() {
+        UpdateManager.Release rel = updates.available;
+        if (rel == null) return;
+        if (a.isTvDevice()
+                || updates.preferGithub()
+                || updates.hasSponsorKeyActive()
+                || updates.hasLoggedPanForRelease(rel)
+                || rel.panShares.isEmpty()) {
+            updates.download();
+            return;
+        }
+        boolean showBaidu = rel != null && rel.hasPanProvider(NetdiskStore.DRIVE_BAIDU);
+        String panName = showBaidu ? "夸克 / 百度网盘" : "夸克网盘";
+        String[] options = {
+            "扫码登录" + panName + "极速更新（推荐 · 同步解锁 4K 原画）",
+            "填入赞助者免转存加速密钥（直连私有高速镜像）",
+            "使用 GitHub 备用源直接下载（无需登录，国内较慢）"
+        };
+        MobileBottomSheet.showPicker(
+                a,
+                "选择更新下载通道",
+                "本机登录" + panName + "即可走国内高速 CDN 自动转存升级，安装前同样严格核验 SHA-256 与官方签名",
+                options,
+                0,
+                idx -> {
+                    if (idx == 0) {
+                        AccountPanel.show(a);
+                    } else if (idx == 1) {
+                        SponsorOtaGate.showConfigSheet(
+                                a,
+                                () -> {
+                                    refresh();
+                                    if (updates.hasSponsorKeyActive()) {
+                                        updates.download();
+                                    }
+                                });
+                    } else {
+                        updates.download();
+                    }
+                });
     }
 
     private void pickDownloadSourcePriority() {
@@ -720,17 +825,65 @@ final class UpdateScreen {
         }
 
         boolean preferGh = updates.preferGithub();
+        SponsorOtaGate.VerifyResult sponsorRes = updates.sponsorStatus();
+        boolean baiduOffered = rel != null && rel.hasPanProvider(NetdiskStore.DRIVE_BAIDU);
+        boolean qkReady = NetdiskStore.isLoggedIn(a, NetdiskStore.DRIVE_QUARK);
+        boolean bdReady = baiduOffered && NetdiskStore.isLoggedIn(a, NetdiskStore.DRIVE_BAIDU);
+        boolean panReady = qkReady || bdReady;
+
+        if (sponsorValueView != null && p != null) {
+            if (sponsorRes.ok) {
+                sponsorValueView.setText("已激活 · 限绑" + sponsorRes.maxDevices + "台");
+                sponsorValueView.setTextColor(p.success);
+            } else {
+                sponsorValueView.setText("配置密钥免转存直连");
+                sponsorValueView.setTextColor(p.textSecondary);
+            }
+        }
+        if (netdiskTitleView != null) {
+            netdiskTitleView.setText(baiduOffered ? "网盘极速更新（夸克/百度）" : "夸克网盘极速更新");
+        }
+        if (netdiskValueView != null && p != null) {
+            if (qkReady && bdReady) {
+                netdiskValueView.setText("夸克 · 百度 已就绪");
+                netdiskValueView.setTextColor(p.success);
+            } else if (qkReady) {
+                netdiskValueView.setText("夸克网盘 已就绪");
+                netdiskValueView.setTextColor(p.success);
+            } else if (bdReady) {
+                netdiskValueView.setText("百度网盘 已就绪");
+                netdiskValueView.setTextColor(p.success);
+            } else {
+                netdiskValueView.setText("扫码享国内极速更新");
+                netdiskValueView.setTextColor(p.accent);
+            }
+        }
+
         if (sourceValueView != null) {
-            String srcLabel = preferGh ? "GitHub 优先 · 镜像站备用" : "镜像站优先 · GitHub 备用";
+            String srcLabel =
+                    preferGh
+                            ? "GitHub 优先 · 备用回退"
+                            : (!tv && sponsorRes.ok
+                                    ? "赞助者镜像直连优先"
+                                    : (!tv && panReady
+                                            ? (baiduOffered ? "网盘转存极速优先" : "夸克极速转存优先")
+                                            : "国内加速优先 · GitHub 备用"));
             sourceValueView.setText(tv ? (srcLabel + "  ›") : srcLabel);
             sourceValueView.setTextColor(
                     preferGh ? (tv ? 0xff5ac8fa : p.accent) : (tv ? 0xff34d399 : p.success));
         }
         if (mirrorBadgeView != null) {
-            mirrorBadgeView.setText(
+            String badgeTxt =
                     tv
                             ? (preferGh ? "GitHub 优先 · 自动校验签名" : "镜像站优先 · 自动校验签名")
-                            : (preferGh ? "GitHub 优先" : "镜像站优先"));
+                            : (preferGh
+                                    ? "GitHub 优先"
+                                    : (sponsorRes.ok
+                                            ? "赞助直连加速"
+                                            : (panReady
+                                                    ? (baiduOffered ? "网盘极速通道" : "夸克极速通道")
+                                                    : "国内加速优先")));
+            mirrorBadgeView.setText(badgeTxt);
             int badgeCol = preferGh ? (tv ? 0xff5ac8fa : p.accent) : (tv ? 0xff34d399 : p.success);
             mirrorBadgeView.setTextColor(badgeCol);
             if (!tv && p != null) {
@@ -743,11 +896,20 @@ final class UpdateScreen {
             }
         }
         if (progTitleView != null) {
-            boolean activeGh =
-                    updates.busy && !updates.checking && updates.message != null
-                            ? updates.message.contains("GitHub")
-                            : preferGh;
-            progTitleView.setText(activeGh ? "正在优先从 GitHub 传输安装包…" : "正在优先从镜像站传输安装包…");
+            String liveMsg = updates.message == null ? "" : updates.message;
+            if (updates.busy && !updates.checking && liveMsg.contains("赞助")) {
+                progTitleView.setText("正在通过赞助者专属镜像直连传输…");
+            } else if (updates.busy
+                    && !updates.checking
+                    && (liveMsg.contains("夸克") || liveMsg.contains("百度"))) {
+                progTitleView.setText("正在通过网盘高速 CDN 传输并解包校验…");
+            } else {
+                boolean activeGh =
+                        updates.busy && !updates.checking && !liveMsg.isEmpty()
+                                ? liveMsg.contains("GitHub")
+                                : preferGh;
+                progTitleView.setText(activeGh ? "正在优先从 GitHub 传输安装包…" : "正在传输并核验官方安装包…");
+            }
         }
         if (footerView != null) {
             footerView.setText(

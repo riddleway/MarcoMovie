@@ -107,6 +107,12 @@ jobs:
           ARTIFACT_ONLY: ${{ inputs.artifact_only }}
           MARCOMOVIE_RELEASE: "1"
           MARCOMOVIE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD || 'android' }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID || '' }}
+          R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME || '' }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID || '' }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY || '' }}
+          QUARK_PUBLISH_COOKIE: ${{ secrets.QUARK_PUBLISH_COOKIE || '' }}
+          BAIDU_PUBLISH_COOKIE: ${{ secrets.BAIDU_PUBLISH_COOKIE || '' }}
         run: |
           set -euo pipefail
           BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
@@ -320,6 +326,25 @@ jobs:
 
               notes_out = plat_dir / "release-notes.md"
               notes_out.write_text(full_notes, encoding="utf-8")
+
+              if any(os.environ.get(k) for k in ("R2_ACCOUNT_ID", "QUARK_PUBLISH_COOKIE", "BAIDU_PUBLISH_COOKIE")):
+                  ota_feed_out = plat_dir / f"{cfg['key']}-ota.json"
+                  ota_zip_out = plat_dir / f"MarcoMovie-{ver}-{cfg['key']}-ota.zip"
+                  subprocess.run(
+                      [
+                          "python3",
+                          "scripts/publish_ota_channels.py",
+                          "--platform", cfg["key"],
+                          "--version", ver,
+                          "--version-code", str(meta["versionCode"]),
+                          "--binary", str(plat_dir / primary_src.name),
+                          "--notes-file", str(notes_src),
+                          "--feed-out", str(ota_feed_out),
+                          "--zip-out", str(ota_zip_out),
+                          "--release-tag", tag,
+                      ],
+                      check=True,
+                  )
 
               cmd = [
                   "gh", "release", "create", tag,

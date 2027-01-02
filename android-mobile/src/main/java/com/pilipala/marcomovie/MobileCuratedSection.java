@@ -2,10 +2,8 @@ package com.pilipala.marcomovie;
 
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
-import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
@@ -85,7 +83,6 @@ final class MobileCuratedSection {
         final int wideCardWDp = MobileLargeScreenPolicy.curatedWidescreenCardWidthDp(stageWidthDp);
         final int edCardWDp = MobileLargeScreenPolicy.curatedEditorialCardWidthDp(stageWidthDp);
         final int rankCardWDp = MobileLargeScreenPolicy.curatedRankedCardWidthDp(stageWidthDp);
-        final int studioCardWDp = MobileLargeScreenPolicy.curatedStudioCardWidthDp(stageWidthDp);
         final int mosaicCardWDp = MobileLargeScreenPolicy.curatedMosaicCardWidthDp(stageWidthDp);
         final List<String> enabledModules =
                 visibleCuratedIds == null ? new ArrayList<String>() : visibleCuratedIds;
@@ -110,8 +107,6 @@ final class MobileCuratedSection {
                 MobileCuratedDiscovery.moduleById(MobileCuratedDiscovery.ID_DOUBAN_TOP);
         MobileCuratedDiscovery.ModuleSpec rtSpec =
                 MobileCuratedDiscovery.moduleById(MobileCuratedDiscovery.ID_ROTTEN_TOMATOES);
-        MobileCuratedDiscovery.ModuleSpec disneySpec =
-                MobileCuratedDiscovery.moduleById(MobileCuratedDiscovery.ID_DISNEY);
         MobileCuratedDiscovery.ModuleSpec marvelSpec =
                 MobileCuratedDiscovery.moduleById(MobileCuratedDiscovery.ID_MARVEL);
         MobileCuratedDiscovery.ModuleSpec dcSpec =
@@ -125,7 +120,6 @@ final class MobileCuratedSection {
         List<Cms.Video> varietyItems = MobileCuratedDiscovery.peekModule(varietySpec);
         List<Cms.Video> doubanItems = MobileCuratedDiscovery.peekModule(doubanSpec);
         List<Cms.Video> rtItems = MobileCuratedDiscovery.peekModule(rtSpec);
-        List<Cms.Video> disneyItems = MobileCuratedDiscovery.peekModule(disneySpec);
         List<Cms.Video> marvelItems = MobileCuratedDiscovery.peekModule(marvelSpec);
         List<Cms.Video> dcItems = MobileCuratedDiscovery.peekModule(dcSpec);
 
@@ -144,6 +138,8 @@ final class MobileCuratedSection {
                         + "f"
                         + Math.round(fontScale * 100f)
                         + "#"
+                        + MobileStudioBrands.resolvedBrandArtworkSignature()
+                        + "#"
                         + buildCuratedRenderFingerprint(
                                 p.isDark,
                                 hasUserSources,
@@ -155,7 +151,6 @@ final class MobileCuratedSection {
                                 varietyItems,
                                 doubanItems,
                                 rtItems,
-                                disneyItems,
                                 marvelItems,
                                 dcItems);
         if (host.getChildCount() > 0 && fp.equals(host.getTag())) {
@@ -350,69 +345,15 @@ final class MobileCuratedSection {
                 addSectionHeader(
                         a,
                         host,
-                        "影业档案室",
+                        "厂牌 · 各大影业专题",
                         hasUserSources ? "点播自动匹配片源" : "需添加片源播放",
-                        null,
+                        () ->
+                                MobileStudioBrands.openFullDirectorySheet(
+                                        a, curatedSite, hasUserSources),
                         markFirst,
                         padHDp);
-                boolean stretchStudio =
-                        MobileLargeScreenPolicy.shouldStretchCuratedShelfToFill(
-                                stageWidthDp, padHDp, studioCardWDp, 12, 3);
-                int effStudioWDp =
-                        MobileLargeScreenPolicy.resolveAdaptiveShelfCardWidthDp(
-                                stageWidthDp, padHDp, studioCardWDp, 12, 3);
-                LinearLayout studioRow = a.row();
-                studioRow.setGravity(Gravity.TOP);
-                studioRow.setBaselineAligned(false);
-                if (stretchStudio) {
-                    studioRow.setClipToPadding(false);
-                    studioRow.setClipChildren(false);
-                    studioRow.setPadding(a.dp(padHDp), a.dp(2), a.dp(padHDp), a.dp(6));
-                }
-                addStudioFanCard(
-                        a,
-                        studioRow,
-                        curatedSite,
-                        0,
-                        disneySpec,
-                        disneyItems,
-                        hasUserSources,
-                        MobileCuratedWallScreen.STYLE_TETRIS_TUMBLE,
-                        effStudioWDp,
-                        stretchStudio);
-                addStudioFanCard(
-                        a,
-                        studioRow,
-                        curatedSite,
-                        1,
-                        marvelSpec,
-                        marvelItems,
-                        hasUserSources,
-                        MobileCuratedWallScreen.STYLE_BLACK_HOLE_VORTEX,
-                        effStudioWDp,
-                        stretchStudio);
-                addStudioFanCard(
-                        a,
-                        studioRow,
-                        curatedSite,
-                        2,
-                        dcSpec,
-                        dcItems,
-                        hasUserSources,
-                        MobileCuratedWallScreen.STYLE_TETRIS_TUMBLE,
-                        effStudioWDp,
-                        stretchStudio);
-                if (stretchStudio) {
-                    trimLastChildRightMargin(studioRow);
-                    host.addView(studioRow, new LinearLayout.LayoutParams(-1, -2));
-                } else {
-                    HorizontalScrollView studioHsv = new HorizontalScrollView(a);
-                    studioHsv.setHorizontalScrollBarEnabled(false);
-                    studioHsv.setClipToPadding(false);
-                    studioHsv.setPadding(a.dp(padHDp), a.dp(2), a.dp(padHDp), a.dp(4));
-                    studioHsv.addView(studioRow);
-                    host.addView(studioHsv, new LinearLayout.LayoutParams(-1, -2));
-                }
+                MobileStudioBrands.renderHomeCuratedShowcase(
+                        a, host, curatedSite, hasUserSources, padHDp, stageWidthDp);
                 firstRendered = false;
             } else if (MobileHomeSections.ID_POSTER_MOSAICS.equals(modId)) {
                 addSectionHeader(a, host, "口碑典藏馆", null, null, markFirst, padHDp);
@@ -1123,161 +1064,6 @@ final class MobileCuratedSection {
     }
 
     // -------------------------------------------------------------------------
-    // 5. 影业档案室 (Studio Brand Fan Card: Disney / MARVEL / DC)
-    // -------------------------------------------------------------------------
-    private static void addStudioFanCard(
-            final MainActivity a,
-            LinearLayout row,
-            final Cms.Site curatedSite,
-            int brandKind,
-            final MobileCuratedDiscovery.ModuleSpec spec,
-            final List<Cms.Video> items,
-            final boolean hasUserSources,
-            final int entranceStyle,
-            int cardWDp,
-            boolean stretchToFill) {
-        int cStart = brandKind == 0 ? 0xFF0E1B36 : (brandKind == 1 ? 0xFF221015 : 0xFF0D1729);
-        int cEnd = brandKind == 0 ? 0xFF142A54 : (brandKind == 1 ? 0xFF3E131B : 0xFF102A56);
-
-        FrameLayout card = new FrameLayout(a);
-        card.setClipToOutline(true);
-        GradientDrawable bg =
-                new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[] {cStart, cEnd});
-        bg.setCornerRadius(a.dp(18));
-        bg.setStroke(MobileTheme.hairlinePx(a), 0x26FFFFFF);
-        card.setBackground(bg);
-        UiCompat.setElevation(card, a.dp(3f));
-
-        // Right tilted 2x2 poster fan collage
-        boolean largeStudio = stretchToFill && cardWDp >= 310;
-        int tileW = a.dp(largeStudio ? 56 : 48);
-        int tileH = a.dp(largeStudio ? 72 : 62);
-        LinearLayout grid = a.vertical();
-        grid.setRotation(13f);
-        for (int r = 0; r < 2; r++) {
-            LinearLayout rRow = a.row();
-            for (int c = 0; c < 2; c++) {
-                int idx = r * 2 + c;
-                FrameLayout tile = new FrameLayout(a);
-                tile.setClipToOutline(true);
-                tile.setBackground(a.bg(0x16FFFFFF, 7));
-                if (items != null && idx < items.size()) {
-                    Cms.Video v = items.get(idx);
-                    TextView label = a.text(v.title, 9.5f, 0xCCFFFFFF);
-                    label.setGravity(Gravity.CENTER);
-                    label.setMaxLines(3);
-                    label.setEllipsize(TextUtils.TruncateAt.END);
-                    label.setPadding(a.dp(3), a.dp(2), a.dp(3), a.dp(2));
-                    tile.addView(label, new FrameLayout.LayoutParams(-1, -1));
-
-                    ImageView iv = new ImageView(a);
-                    iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                    tile.addView(iv, new FrameLayout.LayoutParams(-1, -1));
-                    ImageLoader.posterWithTitleFallback(a, v, iv, true, a.dp(72), a.dp(96));
-                }
-                LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(tileW, tileH);
-                tLp.setMargins(a.dp(3), a.dp(3), a.dp(3), a.dp(3));
-                rRow.addView(tile, tLp);
-            }
-            grid.addView(rRow);
-        }
-        FrameLayout.LayoutParams gLp =
-                new FrameLayout.LayoutParams(-2, -2, Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-        gLp.rightMargin = -a.dp(12);
-        card.addView(grid, gLp);
-
-        // Smooth left-to-right gradient mask so brand emblem pops crisply
-        View mask = new View(a);
-        mask.setBackground(
-                new GradientDrawable(
-                        GradientDrawable.Orientation.LEFT_RIGHT,
-                        new int[] {
-                            cStart,
-                            MobileTheme.withAlpha(cStart, 0xEB),
-                            MobileTheme.withAlpha(cEnd, 0x38)
-                        }));
-        card.addView(mask, new FrameLayout.LayoutParams(-1, -1));
-
-        // Left studio brand emblem
-        LinearLayout emblem = a.vertical();
-        emblem.setGravity(Gravity.CENTER_VERTICAL);
-        emblem.setPadding(a.dp(15), a.dp(10), a.dp(10), a.dp(10));
-        int filmCount = items == null ? 0 : items.size();
-        String countSuffix = filmCount > 0 ? (" · 共 " + filmCount + " 部") : "";
-        if (brandKind == 0) {
-            emblem.addView(new DisneyArcView(a), new LinearLayout.LayoutParams(a.dp(74), a.dp(14)));
-            TextView dTitle = a.text("Disney+", 20f, Color.WHITE);
-            dTitle.setTypeface(Typeface.SERIF, Typeface.BOLD_ITALIC);
-            emblem.addView(dTitle);
-            TextView dSub = a.text("PIXAR" + countSuffix, 10f, 0xB8FFFFFF);
-            dSub.setSingleLine(true);
-            dSub.setEllipsize(TextUtils.TruncateAt.END);
-            dSub.setPadding(0, a.dp(2), 0, 0);
-            emblem.addView(dSub);
-        } else if (brandKind == 1) {
-            TextView mBadge = a.text("MARVEL", 17f, Color.WHITE);
-            mBadge.setTypeface(null, Typeface.BOLD);
-            mBadge.setPadding(a.dp(8), a.dp(3), a.dp(8), a.dp(3));
-            mBadge.setBackground(a.bg(0xFFE62429, 5));
-            emblem.addView(mBadge, new LinearLayout.LayoutParams(-2, -2));
-            TextView mSub = a.text("超英宇宙" + countSuffix, 10.5f, 0xC4FFFFFF);
-            mSub.setSingleLine(true);
-            mSub.setEllipsize(TextUtils.TruncateAt.END);
-            mSub.setPadding(0, a.dp(6), 0, 0);
-            emblem.addView(mSub);
-        } else {
-            TextView dcBadge = a.text("DC", 18f, Color.WHITE);
-            dcBadge.setTypeface(null, Typeface.BOLD);
-            dcBadge.setGravity(Gravity.CENTER);
-            GradientDrawable dcRing = a.bg(0xFF0476F2, 999);
-            dcRing.setStroke(a.dp(1.5f), 0xCCFFFFFF);
-            dcBadge.setBackground(dcRing);
-            emblem.addView(dcBadge, new LinearLayout.LayoutParams(a.dp(40), a.dp(40)));
-            TextView dcSub = a.text("暗黑史诗" + countSuffix, 10.5f, 0xC4FFFFFF);
-            dcSub.setSingleLine(true);
-            dcSub.setEllipsize(TextUtils.TruncateAt.END);
-            dcSub.setPadding(0, a.dp(5), 0, 0);
-            emblem.addView(dcSub);
-        }
-        int cardW = a.dp(cardWDp);
-        float fs =
-                a.getResources() != null && a.getResources().getConfiguration() != null
-                        ? Math.max(1f, a.getResources().getConfiguration().fontScale)
-                        : 1f;
-        int emblemW =
-                stretchToFill
-                        ? Math.min(
-                                Math.round(cardW * 0.56f),
-                                Math.max(a.dp(Math.round(136f * fs)), Math.round(cardW * 0.50f)))
-                        : Math.min(a.dp(132), Math.round(cardW * 0.56f));
-        card.addView(emblem, new FrameLayout.LayoutParams(emblemW, -1, Gravity.LEFT));
-
-        MobileMotion.bindPress(card, 0.96f);
-        card.setOnClickListener(
-                v ->
-                        MobileCuratedWallScreen.open(
-                                a,
-                                curatedSite,
-                                spec.title,
-                                spec.subtitle,
-                                spec.accentColor,
-                                items,
-                                hasUserSources,
-                                entranceStyle,
-                                spec.id));
-        int cardH =
-                stretchToFill
-                        ? Math.max(a.dp(124), Math.min(a.dp(168), Math.round(cardW * 0.44f)))
-                        : Math.max(a.dp(112), Math.round(cardW * 0.51f));
-        LinearLayout.LayoutParams lp =
-                stretchToFill
-                        ? new LinearLayout.LayoutParams(0, cardH, 1f)
-                        : new LinearLayout.LayoutParams(cardW, cardH);
-        lp.rightMargin = a.dp(12);
-        row.addView(card, lp);
-    }
-
-    // -------------------------------------------------------------------------
     // 6. 口碑典藏馆 (3-Row Staggered Poster Mosaic Collector Card)
     // -------------------------------------------------------------------------
     private static void addMosaicCard(
@@ -1507,43 +1293,6 @@ final class MobileCuratedSection {
             }
             canvas.drawCircle(w * 0.12f, h * 0.28f, a.dp(1.6f), budPaint);
             canvas.restoreToCount(save);
-        }
-    }
-
-    /** Disney shooting-star glowing arc rendered above the Disney+ studio emblem. */
-    private static final class DisneyArcView extends View {
-        private final Paint arcPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final MainActivity a;
-        private int lastW = -1;
-
-        DisneyArcView(MainActivity a) {
-            super(a);
-            this.a = a;
-            arcPaint.setStyle(Paint.Style.STROKE);
-            arcPaint.setStrokeWidth(a.dp(1.8f));
-            arcPaint.setStrokeCap(Paint.Cap.ROUND);
-        }
-
-        @Override
-        protected void onDraw(Canvas canvas) {
-            int w = getWidth(), h = getHeight();
-            if (w <= 0 || h <= 0) return;
-            if (w != lastW) {
-                lastW = w;
-                arcPaint.setShader(
-                        new LinearGradient(
-                                0f,
-                                0f,
-                                w,
-                                0f,
-                                new int[] {0x3340C8FF, 0xFF7CE8FF, Color.WHITE},
-                                null,
-                                Shader.TileMode.CLAMP));
-            }
-            Path p = new Path();
-            p.moveTo(a.dp(2), h);
-            p.quadTo(w * 0.48f, -h * 0.35f, w - a.dp(2), h * 0.85f);
-            canvas.drawPath(p, arcPaint);
         }
     }
 }

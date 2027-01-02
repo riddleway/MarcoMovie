@@ -3326,14 +3326,7 @@ final class MobileSettingsScreen {
         final MainActivity a = shell.a;
         final MobileTheme.Palette p = MobileTheme.of(a);
 
-        long tmdbKb = TmdbService.cacheBytes(a) / 1024L;
-        long aiKb = AiAssistantService.cacheBytes(a) / 1024L;
-        long mediaBytes = estimateMediaCacheBytes(a);
-        long mediaMb = mediaBytes / (1024L * 1024L);
-        String cacheBadge =
-                mediaMb > 0
-                        ? (mediaMb + " MB")
-                        : ((tmdbKb + aiKb) > 0 ? ((tmdbKb + aiKb) + " KB") : "轻盈");
+        final long[] cacheStats = {0L, 0L, 0L};
         int curDiskMb = a.prefs.getInt(Prefs.MEDIA_CACHE_MB, 256);
         List<View> storageRows = new ArrayList<>(4);
         storageRows.add(
@@ -3388,34 +3381,42 @@ final class MobileSettingsScreen {
                                             });
                                 }),
                         "ms-disk-cache"));
-        storageRows.add(
+        final View clearCacheRow =
                 tagged(
                         MobileSectionGroup.navRow(
                                 a,
                                 MobileIcons.IC_TRASH,
                                 TINT_ROSE,
                                 "清理缓存与观看记录",
-                                cacheBadge,
-                                () -> showCacheCleanupSheet(shell, sv, tmdbKb, aiKb, mediaMb)),
-                        "ms-clear-caches"));
+                                "计算中…",
+                                () ->
+                                        showCacheCleanupSheet(
+                                                shell,
+                                                sv,
+                                                cacheStats[0],
+                                                cacheStats[1],
+                                                cacheStats[2])),
+                        "ms-clear-caches");
+        storageRows.add(clearCacheRow);
         addSection(a, body, "配置备份与缓存空间", null, storageRows);
 
-        int crashCount = CrashReportStore.loadReports(a.getFilesDir()).size();
+        final View crashRow =
+                tagged(
+                        MobileSectionGroup.navRow(
+                                a,
+                                MobileIcons.IC_INFO,
+                                TINT_CORAL,
+                                "历史异常退出报告",
+                                "无异常",
+                                () -> CrashReportDialog.show(a, true)),
+                        "ms-crash-reports");
         addSection(
                 a,
                 body,
                 "故障诊断与重置",
                 null,
                 Arrays.<View>asList(
-                        tagged(
-                                MobileSectionGroup.navRow(
-                                        a,
-                                        MobileIcons.IC_INFO,
-                                        TINT_CORAL,
-                                        "历史异常退出报告",
-                                        crashCount > 0 ? (crashCount + " 条") : "无异常",
-                                        () -> CrashReportDialog.show(a, true)),
-                                "ms-crash-reports"),
+                        crashRow,
                         tagged(
                                 MobileSectionGroup.navRow(
                                         a,
@@ -3446,6 +3447,36 @@ final class MobileSettingsScreen {
                                                             a.recreate();
                                                         })),
                                 "ms-reset-mobile")));
+        if (a.worker != null) {
+            a.worker.execute(
+                    () -> {
+                        final long tKb = TmdbService.cacheBytes(a) / 1024L;
+                        final long aKb = AiAssistantService.cacheBytes(a) / 1024L;
+                        final long mMb = estimateMediaCacheBytes(a) / (1024L * 1024L);
+                        final int cCnt = CrashReportStore.loadReports(a.getFilesDir()).size();
+                        final String badge =
+                                mMb > 0
+                                        ? (mMb + " MB")
+                                        : ((tKb + aKb) > 0 ? ((tKb + aKb) + " KB") : "轻盈");
+                        a.ui.post(
+                                () -> {
+                                    cacheStats[0] = tKb;
+                                    cacheStats[1] = aKb;
+                                    cacheStats[2] = mMb;
+                                    if (UiCompat.isAttached(clearCacheRow)) {
+                                        View v1 = clearCacheRow.findViewWithTag("nav-row-value");
+                                        if (v1 instanceof TextView) ((TextView) v1).setText(badge);
+                                    }
+                                    if (UiCompat.isAttached(crashRow)) {
+                                        View v2 = crashRow.findViewWithTag("nav-row-value");
+                                        if (v2 instanceof TextView) {
+                                            ((TextView) v2)
+                                                    .setText(cCnt > 0 ? (cCnt + " 条") : "无异常");
+                                        }
+                                    }
+                                });
+                    });
+        }
     }
 
     // =========================================================================

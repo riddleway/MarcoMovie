@@ -166,11 +166,82 @@ final class VideoOutput extends FrameLayout
         return displayWideColorGamut;
     }
 
+    private static volatile java.lang.reflect.Method sSurfaceSetFrameRateMethod;
+    private static volatile boolean sSurfaceSetFrameRateResolved;
+    private static volatile java.lang.reflect.Method sWindowSetDesiredHdrHeadroomMethod;
+    private static volatile boolean sWindowSetDesiredHdrHeadroomResolved;
+
+    /**
+     * Hints Android 11+ (API 30+) SurfaceFlinger / LTPO refresh-rate controller about the video
+     * surface's target presentation rate (e.g. {@code 60f} when 60fps temporal frame interpolation
+     * is active so 1-120Hz LTPO panels never drop down to 24/30Hz when touch goes idle, or {@code
+     * 0f} to clear).
+     */
+    static void applySurfaceFrameRateHint(Surface surface, float frameRateHz) {
+        if (surface == null || !surface.isValid() || Build.VERSION.SDK_INT < 30) return;
+        try {
+            java.lang.reflect.Method m = sSurfaceSetFrameRateMethod;
+            if (!sSurfaceSetFrameRateResolved) {
+                sSurfaceSetFrameRateResolved = true;
+                try {
+                    m = Surface.class.getMethod("setFrameRate", float.class, int.class);
+                    sSurfaceSetFrameRateMethod = m;
+                } catch (Throwable ignored) {
+                }
+            }
+            if (m != null) {
+                float safeHz =
+                        (!Float.isNaN(frameRateHz) && frameRateHz >= 24f && frameRateHz <= 240f)
+                                ? frameRateHz
+                                : 0f;
+                m.invoke(surface, safeHz, 0 /* Surface.FRAME_RATE_COMPATIBILITY_DEFAULT */);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void resetWindowDesiredHdrHeadroomIfSupported(Window window) {
+        if (window == null || Build.VERSION.SDK_INT < 34) return;
+        try {
+            java.lang.reflect.Method m = sWindowSetDesiredHdrHeadroomMethod;
+            if (!sWindowSetDesiredHdrHeadroomResolved) {
+                sWindowSetDesiredHdrHeadroomResolved = true;
+                try {
+                    m = Window.class.getMethod("setDesiredHdrHeadroom", float.class);
+                    sWindowSetDesiredHdrHeadroomMethod = m;
+                } catch (Throwable ignored) {
+                }
+            }
+            if (m != null) {
+                m.invoke(window, 0f);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static final java.util.WeakHashMap<Window, Runnable> PENDING_COLOR_MODE_RESTORES =
+            new java.util.WeakHashMap<>();
+
+    private static void cancelPendingColorModeRestore(Window window) {
+        if (window == null) return;
+        Runnable prev = PENDING_COLOR_MODE_RESTORES.remove(window);
+        if (prev != null) {
+            try {
+                View decor = window.peekDecorView();
+                if (decor != null) {
+                    decor.removeCallbacks(prev);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     static void setWindowHdrMode(Activity activity, boolean enableHdr) {
         if (activity == null || Build.VERSION.SDK_INT < 26) return;
         try {
             Window window = activity.getWindow();
             if (window == null) return;
+            cancelPendingColorModeRestore(window);
             boolean wantHdr =
                     shouldRequestWindowHdrColorMode(
                             Build.VERSION.SDK_INT,
@@ -186,6 +257,88 @@ final class VideoOutput extends FrameLayout
             if (attrs != null && attrs.getColorMode() != desired) {
                 window.setColorMode(desired);
             }
+            if (wantHdr) {
+                resetWindowDesiredHdrHeadroomIfSupported(window);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Forces WindowManager &amp; SurfaceFlinger to re-latch the active {@code COLOR_MODE_HDR} /
+     * {@code COLOR_MODE_WIDE_COLOR_GAMUT} display headroom after lock-screen / panel sleep wake-up,
+     * where {@link WindowManager.LayoutParams#getColorMode()} still caches {@code 2} even though
+     * the physical display HAL dropped back to SDR while powered off. Splits the {@code 2 -> 0 ->
+     * 2} toggle across two Choreographer frames via {@code decorView.post} so {@code
+     * ViewRootImpl.performTraversals()} never coalesces both writes into a no-op.
+     */
+    static void forceRefreshWindowColorMode(
+            final Activity activity, boolean enableHdr, boolean enableWideGamut) {
+        if (activity == null || Build.VERSION.SDK_INT < 26) return;
+        try {
+            final Window window = activity.getWindow();
+            if (window == null) return;
+            cancelPendingColorModeRestore(window);
+            boolean tv = detectTvContext(activity);
+            final boolean wantHdr =
+                    shouldRequestWindowHdrColorMode(
+                            Build.VERSION.SDK_INT,
+                            tv,
+                            enableHdr,
+                            displaySupportsHdr(activity),
+                            displaySupportsWideColorGamut(activity));
+            boolean wantWcg =
+                    !wantHdr && enableWideGamut && !tv && displaySupportsWideColorGamut(activity);
+            final int desired =
+                    wantHdr
+                            ? 2 /* ActivityInfo.COLOR_MODE_HDR */
+                            : (wantWcg
+                                    ? 1 /* ActivityInfo.COLOR_MODE_WIDE_COLOR_GAMUT */
+                                    : 0 /* ActivityInfo.COLOR_MODE_DEFAULT */);
+            WindowManager.LayoutParams attrs = window.getAttributes();
+            if (attrs == null) return;
+            if (desired != 0 && attrs.getColorMode() == desired) {
+                window.setColorMode(0 /* ActivityInfo.COLOR_MODE_DEFAULT */);
+                View decor = window.peekDecorView();
+                if (decor == null) {
+                    decor = window.getDecorView();
+                }
+                if (decor != null) {
+                    final Runnable restoreTask =
+                            new Runnable() {
+                                @Override
+                                public void run() {
+                                    PENDING_COLOR_MODE_RESTORES.remove(window);
+                                    if (activity.isFinishing()
+                                            || (Build.VERSION.SDK_INT >= 17
+                                                    && activity.isDestroyed())) {
+                                        return;
+                                    }
+                                    try {
+                                        WindowManager.LayoutParams liveAttrs =
+                                                window.getAttributes();
+                                        if (liveAttrs != null
+                                                && liveAttrs.getColorMode() != desired) {
+                                            window.setColorMode(desired);
+                                        }
+                                        if (wantHdr) {
+                                            resetWindowDesiredHdrHeadroomIfSupported(window);
+                                        }
+                                    } catch (Throwable ignored) {
+                                    }
+                                }
+                            };
+                    PENDING_COLOR_MODE_RESTORES.put(window, restoreTask);
+                    decor.post(restoreTask);
+                    return;
+                }
+                window.setColorMode(desired);
+            } else if (attrs.getColorMode() != desired) {
+                window.setColorMode(desired);
+            }
+            if (wantHdr) {
+                resetWindowDesiredHdrHeadroomIfSupported(window);
+            }
         } catch (Throwable ignored) {
         }
     }
@@ -196,7 +349,11 @@ final class VideoOutput extends FrameLayout
             Window window = activity.getWindow();
             if (window == null) return;
             WindowManager.LayoutParams attrs = window.getAttributes();
-            if (attrs == null || attrs.getColorMode() == 2 /* COLOR_MODE_HDR */) return;
+            if (attrs == null
+                    || attrs.getColorMode() == 2 /* COLOR_MODE_HDR */
+                    || PENDING_COLOR_MODE_RESTORES.containsKey(window)) {
+                return;
+            }
             boolean wantWcg =
                     enableWideGamut
                             && !detectTvContext(activity)

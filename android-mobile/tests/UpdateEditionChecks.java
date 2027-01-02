@@ -192,6 +192,55 @@ public final class UpdateEditionChecks {
                         && !plain.contains("SHA-256")
                         && !plain.contains("公共内容守卫"),
                 "grouped plain text omits build clutter");
+        // Sponsor direct-mirror URL & Quark/Baidu panShares edition guards
+        JSONObject rich = feed(true, "0.8.0", 180);
+        rich.put("url", rich.getString("githubUrl"));
+        rich.put(
+                "sponsorUrl",
+                UpdatePolicy.defaultSponsorUrl("0.8.0", true));
+        rich.put(
+                "panShares",
+                new org.json.JSONArray()
+                        .put(
+                                new JSONObject()
+                                        .put("provider", "quark")
+                                        .put("shareUrl", "https://pan.quark.cn/s/qkota080abcd")
+                                        .put("archive", "zip")
+                                        .put("entry", "MarcoMovie-0.8.0-android-mobile.apk"))
+                        .put(
+                                new JSONObject()
+                                        .put("provider", "baidu")
+                                        .put(
+                                                "shareUrl",
+                                                "https://pan.baidu.com/s/1bdota080wxyz?pwd=9a8b")
+                                        .put("passcode", "9a8b")
+                                        .put("archive", "zip")
+                                        .put("entry", "MarcoMovie-0.8.0-android-mobile.apk"))
+                        .put(
+                                new JSONObject()
+                                        .put("provider", "quark")
+                                        .put("shareUrl", "https://pan.quark.cn/s/traversal")
+                                        .put("archive", "zip")
+                                        .put("entry", "../evil.apk")));
+        UpdateRelease richRel = new UpdateRelease(rich, "stable", true);
+        check(
+                richRel.sponsorUrl.equals(UpdatePolicy.defaultSponsorUrl("0.8.0", true)),
+                "mobile sponsorUrl accepted");
+        check(richRel.panShares.size() == 2, "valid quark/baidu shares kept, traversal dropped");
+        check(
+                "quark".equals(richRel.panShares.get(0).provider)
+                        && "baidu".equals(richRel.panShares.get(1).provider)
+                        && "9a8b".equals(richRel.panShares.get(1).passcode)
+                        && richRel.hasPanProvider("quark")
+                        && richRel.hasPanProvider("baidu")
+                        && !phone.hasPanProvider("baidu"),
+                "quark and baidu share metadata preserved and dynamic provider flag works");
+        JSONObject crossSponsor = new JSONObject(rich.toString());
+        crossSponsor.put("sponsorUrl", UpdatePolicy.defaultSponsorUrl("0.8.0", false));
+        rejects(
+                "mobile refuses TV sponsorUrl",
+                () -> new UpdateRelease(crossSponsor, "stable", true));
+
         System.out.println("OK " + count + " update edition checks");
     }
 }

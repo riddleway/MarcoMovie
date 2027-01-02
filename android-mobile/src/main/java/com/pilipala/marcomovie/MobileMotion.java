@@ -53,6 +53,12 @@ final class MobileMotion {
         boolean appReduced = (ctx instanceof MainActivity) && ((MainActivity) ctx).reduced;
         if (appReduced) return true;
         if (ctx == null) return false;
+        if (Build.VERSION.SDK_INT >= 26) {
+            try {
+                return !android.animation.ValueAnimator.areAnimatorsEnabled();
+            } catch (Throwable ignored) {
+            }
+        }
         float scale = 1f;
         try {
             if (ctx.getContentResolver() != null) {
@@ -644,6 +650,127 @@ final class MobileMotion {
             incoming.setTranslationX(0f);
             cleanupOutgoing.run();
         };
+    }
+
+    /**
+     * Fluid, hardware-layered overlapping push/pop transition for Settings Root &lt;-&gt; Sub-page
+     * navigation. Never flashes a blank {@code alpha=0.04f} frame and keeps the warm Settings Root
+     * mounted at its exact scroll offset.
+     */
+    static Runnable animateSettingsPushPop(
+            final ViewGroup container,
+            final View outgoing,
+            final View incoming,
+            final boolean isPush,
+            final boolean removeOutgoingOnEnd) {
+        if (incoming == null) return () -> {};
+        if (outgoing == null || outgoing == incoming || container == null) {
+            incoming.animate().withEndAction(null).cancel();
+            incoming.setVisibility(View.VISIBLE);
+            incoming.setAlpha(1f);
+            incoming.setTranslationX(0f);
+            return () -> {};
+        }
+        outgoing.animate().withEndAction(null).cancel();
+        incoming.animate().withEndAction(null).cancel();
+
+        final boolean[] settled = {false};
+        final Runnable finalizeTransition =
+                () -> {
+                    if (settled[0]) return;
+                    settled[0] = true;
+                    outgoing.animate().withEndAction(null).cancel();
+                    incoming.animate().withEndAction(null).cancel();
+                    outgoing.setLayerType(View.LAYER_TYPE_NONE, null);
+                    incoming.setLayerType(View.LAYER_TYPE_NONE, null);
+                    if (removeOutgoingOnEnd) {
+                        if (outgoing.getParent() == container) {
+                            ImageLoader.detachImageViews(outgoing);
+                            container.removeView(outgoing);
+                        }
+                    } else {
+                        outgoing.setVisibility(View.GONE);
+                    }
+                    outgoing.setAlpha(1f);
+                    outgoing.setTranslationX(0f);
+                    outgoing.setClickable(true);
+                    outgoing.setEnabled(true);
+                    if (outgoing instanceof ViewGroup) {
+                        ((ViewGroup) outgoing)
+                                .setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+                    }
+                    incoming.setVisibility(View.VISIBLE);
+                    incoming.setAlpha(1f);
+                    incoming.setTranslationX(0f);
+                    incoming.setClickable(true);
+                };
+
+        if (isReduced(incoming.getContext())) {
+            finalizeTransition.run();
+            return finalizeTransition;
+        }
+
+        outgoing.setClickable(false);
+        outgoing.setEnabled(false);
+        if (outgoing instanceof ViewGroup) {
+            ((ViewGroup) outgoing).setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        }
+        outgoing.setVisibility(View.VISIBLE);
+        incoming.setVisibility(View.VISIBLE);
+        incoming.setClickable(true);
+        if (isPush) {
+            incoming.bringToFront();
+        } else {
+            outgoing.bringToFront();
+        }
+
+        int fallbackW =
+                container.getWidth() > 0
+                        ? container.getWidth()
+                        : Math.round(dpPx(incoming, 360f));
+        final float spanW = Math.max(dpPx(incoming, 240f), fallbackW);
+        final int durationMs = isPush ? 205 : 190;
+
+        outgoing.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        incoming.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+
+        if (isPush) {
+            incoming.setAlpha(1f);
+            incoming.setTranslationX(spanW * 0.28f);
+            outgoing.setAlpha(1f);
+            outgoing.setTranslationX(0f);
+            outgoing.animate()
+                    .translationX(-spanW * 0.18f)
+                    .alpha(0.55f)
+                    .setDuration(durationMs)
+                    .setInterpolator(MotionTokens.createStandardInterpolator())
+                    .start();
+            incoming.animate()
+                    .translationX(0f)
+                    .setDuration(durationMs)
+                    .setInterpolator(MotionTokens.createDecelerateInterpolator())
+                    .withEndAction(finalizeTransition)
+                    .start();
+        } else {
+            incoming.setAlpha(0.62f);
+            incoming.setTranslationX(-spanW * 0.18f);
+            outgoing.setAlpha(1f);
+            outgoing.setTranslationX(0f);
+            incoming.animate()
+                    .translationX(0f)
+                    .alpha(1f)
+                    .setDuration(durationMs)
+                    .setInterpolator(MotionTokens.createDecelerateInterpolator())
+                    .start();
+            outgoing.animate()
+                    .translationX(spanW * 0.32f)
+                    .alpha(0f)
+                    .setDuration(durationMs - 10)
+                    .setInterpolator(MotionTokens.createStandardInterpolator())
+                    .withEndAction(finalizeTransition)
+                    .start();
+        }
+        return finalizeTransition;
     }
 
     /** Subtle interruptible screen push/pop reveal for non-poster mobile route transitions. */

@@ -297,6 +297,9 @@ CLOUD_SHARE_HOSTS = {
     'android-tv/src/main/java/com/pilipala/marcomovie/TvUcTvOpenApi.java': {'open-api-drive.uc.cn', 'api.extscreen.com'},
     'android-tv/src/main/java/com/pilipala/marcomovie/TvNetdiskDriveClient.java': {'pc-api.uc.cn', 'd.pcs.baidu.com', 'api.aliyundrive.com', 'auth.aliyundrive.com', 'webapi.115.com', '115.com'},
     'android-mobile/src/main/java/com/pilipala/marcomovie/PersonalNetdiskLibrary.java': {'pc-api.uc.cn', 'open-api-drive.uc.cn', 'api.extscreen.com', 'd.pcs.baidu.com', 'c.pcs.baidu.com', 'api.aliyundrive.com', 'auth.aliyundrive.com', 'bj29.api.aliyunpds.com'},
+    'android-mobile/src/main/java/com/pilipala/marcomovie/PanOtaDownloader.java': {'d.pcs.baidu.com'},
+    'android-tv/src/main/java/com/pilipala/marcomovie/PanOtaDownloader.java': {'d.pcs.baidu.com'},
+    'scripts/publish_ota_channels.py': {'d.pcs.baidu.com'},
     'flutter/lib/core/ali_share.dart': {'api.alipan.com', 'auth.alipan.com', 'api.aliyundrive.com', 'auth.aliyundrive.com', 'bj29.api.aliyunpds.com'},
     'flutter/lib/core/ai_service.dart': {
         'auth.openai.com',

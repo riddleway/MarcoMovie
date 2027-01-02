@@ -1478,16 +1478,96 @@ public class MoviePlayer {
                 });
     }
 
+    private boolean surfaceDetachedWhileReady;
+    private boolean hostStoppedWhileReady;
+    private boolean hdrDecoderReboundForStopCycle;
+
     public void setSurface(Surface surface) {
         onMain(
                 () -> {
                     check();
-                    hasValidVideoSurface = surface != null && surface.isValid();
+                    boolean nextValid = surface != null && surface.isValid();
+                    if (!nextValid) {
+                        if (readySent && !released && exo != null) {
+                            surfaceDetachedWhileReady = true;
+                            hdrDecoderReboundForStopCycle = false;
+                        }
+                        hasValidVideoSurface = false;
+                        frozenPlaybackWatchdog.clearBaseline();
+                        videoStallWatchdog.clearBaseline();
+                        exo.setVideoSurface(null);
+                        return null;
+                    }
+                    boolean needHdrRebind =
+                            surfaceDetachedWhileReady && !hdrDecoderReboundForStopCycle;
+                    surfaceDetachedWhileReady = false;
+                    hasValidVideoSurface = true;
                     frozenPlaybackWatchdog.clearBaseline();
                     videoStallWatchdog.clearBaseline();
                     exo.setVideoSurface(surface);
+                    if (needHdrRebind && readySent && isHdrVideo()) {
+                        hdrDecoderReboundForStopCycle = true;
+                        refreshHdrDecoderOnReattachedSurfaceLocked();
+                    }
                     return null;
                 });
+    }
+
+    public void onHostStopped() {
+        if (exo == null) return;
+        onMain(
+                () -> {
+                    if (!released && exo != null && readySent) {
+                        hostStoppedWhileReady = true;
+                        hdrDecoderReboundForStopCycle = false;
+                    }
+                    return null;
+                });
+    }
+
+    public void onHostResumedAfterStop() {
+        if (exo == null) return;
+        onMain(
+                () -> {
+                    if (released || exo == null || !hostStoppedWhileReady) return null;
+                    hostStoppedWhileReady = false;
+                    if (!hdrDecoderReboundForStopCycle
+                            && readySent
+                            && hasValidVideoSurface
+                            && isHdrVideo()) {
+                        hdrDecoderReboundForStopCycle = true;
+                        refreshHdrDecoderOnReattachedSurfaceLocked();
+                    }
+                    return null;
+                });
+    }
+
+    /**
+     * Forces Media3's {@code MediaCodecVideoRenderer} to release the stale post-lock-screen
+     * hardware HDR decoder and execute a fresh {@code MediaCodec.configure(format, surface, ...)}
+     * on the woken {@link SurfaceView}, re-emitting PQ/HLG/Dolby Vision {@code ColorAspects} and
+     * {@code SMPTE2086}/{@code CTA861.3} static HDR metadata so SurfaceFlinger/HWC2 restores full
+     * HDR luminance instead of rendering raw ~50%-code-value PQ frames dark in SDR headroom.
+     */
+    private void refreshHdrDecoderOnReattachedSurfaceLocked() {
+        if (released || exo == null || !readySent) return;
+        try {
+            long posMs = Math.max(0L, exo.getCurrentPosition());
+            androidx.media3.common.TrackSelectionParameters prevParams =
+                    exo.getTrackSelectionParameters();
+            if (prevParams.disabledTrackTypes.contains(C.TRACK_TYPE_VIDEO)) {
+                return;
+            }
+            exo.setTrackSelectionParameters(
+                    prevParams.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).build());
+            exo.setTrackSelectionParameters(prevParams);
+            if (!exo.isCurrentMediaItemLive() && exo.getDuration() > 0L) {
+                exo.setSeekParameters(androidx.media3.exoplayer.SeekParameters.EXACT);
+                exo.seekTo(posMs);
+            }
+        } catch (Throwable t) {
+            AppLog.w("MoviePlayer", "refreshHdrDecoderOnReattachedSurface failed", t);
+        }
     }
 
     public void setSurfaceSize(int width, int height) {}
@@ -1751,6 +1831,9 @@ public class MoviePlayer {
         final String epName = options.optString("_episodeName", "").toLowerCase(Locale.ROOT);
         final boolean isLive = options.optBoolean("live", false);
         readySent = false;
+        surfaceDetachedWhileReady = false;
+        hostStoppedWhileReady = false;
+        hdrDecoderReboundForStopCycle = false;
         hlsFallbackAttempted = false;
         maxKnownDurationMs = 0;
         prepareStarted = android.os.SystemClock.elapsedRealtime();

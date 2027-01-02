@@ -1452,6 +1452,12 @@ final class MobileCuratedDiscovery {
         return v;
     }
 
+    static void registerSeedCategory(String id, String category) {
+        if (id != null && !id.isEmpty() && category != null && !category.isEmpty()) {
+            CATEGORY_BY_ID.put(id, category);
+        }
+    }
+
     private static Endpoint douban(String collection, String referer, String categoryTag) {
         return new Endpoint(
                 "https://m.douban.com/rexxar/api/v2/subject_collection/"

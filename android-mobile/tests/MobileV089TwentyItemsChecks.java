@@ -305,10 +305,10 @@ public final class MobileV089TwentyItemsChecks {
         check("".equals(MpvPlayer.resolveInterpolationTscale(0)), "Mode 0 disables tscale");
         check(
                 "linear".equals(MpvPlayer.resolveInterpolationTscale(1)),
-                "Mode 1 uses visibly smooth linear temporal blending instead of blocky oversample");
+                "Mode 1 uses 2-tap convex linear temporal blending on every intermediate VSync");
         check(
-                "catmull_rom".equals(MpvPlayer.resolveInterpolationTscale(2)),
-                "Mode 2 uses high-fluidity catmull_rom temporal interpolation");
+                "mitchell".equals(MpvPlayer.resolveInterpolationTscale(2)),
+                "Mode 2 uses clamped Mitchell cubic temporal blending without negative-lobe distortion");
     }
 
     private static void verifyItem7PluginDialogTextViewStylingAndTouch(Path srcDir)

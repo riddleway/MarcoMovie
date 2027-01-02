@@ -100,8 +100,17 @@ final class FtyBaiduStream {
             String url =
                     LocalProxy.rewrite(
                             "http://127.0.0.1:9978/proxy?do=" + ACTION + "&stream=" + stream.id);
-            result.put("url", url);
             registerStream(stream);
+            if (!deliversBytes(ProxyAddress.normalizeMediaHttpUrl(url))) {
+                activeStreams.remove(stream.id);
+                synchronized (streamOrder) {
+                    streamOrder.remove(stream.id);
+                }
+                if (current == stream) current = null;
+                AppLog.i("CloudPlayback", "Baidu drive reader unavailable; falling back to web share");
+                return raw;
+            }
+            result.put("url", url);
             AppLog.i("CloudPlayback", "Baidu drive reader selected");
             return result.toString();
         } catch (Exception | LinkageError unavailable) {
