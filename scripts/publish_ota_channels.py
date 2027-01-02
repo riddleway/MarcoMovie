@@ -310,7 +310,15 @@ def publish_quark_share(zip_path: Path, platform: str, cookie: str) -> str:
                 {"auth_info": auth_info, "auth_meta": auth_meta, "task_id": task_id},
             )
             auth_key = auth_res["data"]["auth_key"]
-            oss_url = f"https://{bucket}.{upload_url}/{urllib.parse.quote(obj_key)}?partNumber={part_num}&uploadId={urllib.parse.quote(upload_id)}"
+            oss_url = urllib.parse.urlunsplit(
+                (
+                    "https",
+                    f"{bucket}.{upload_url}",
+                    f"/{urllib.parse.quote(obj_key)}",
+                    f"partNumber={part_num}&uploadId={urllib.parse.quote(upload_id)}",
+                    "",
+                )
+            )
             oss_req = urllib.request.Request(
                 oss_url,
                 data=chunk,
@@ -358,7 +366,15 @@ def publish_quark_share(zip_path: Path, platform: str, cookie: str) -> str:
         }
         if cb_b64:
             comp_headers["x-oss-callback"] = cb_b64
-        comp_url = f"https://{bucket}.{upload_url}/{urllib.parse.quote(obj_key)}?uploadId={urllib.parse.quote(upload_id)}"
+        comp_url = urllib.parse.urlunsplit(
+            (
+                "https",
+                f"{bucket}.{upload_url}",
+                f"/{urllib.parse.quote(obj_key)}",
+                f"uploadId={urllib.parse.quote(upload_id)}",
+                "",
+            )
+        )
         with urllib.request.urlopen(urllib.request.Request(comp_url, data=xml_body, method="POST", headers=comp_headers), timeout=120):
             pass
 
